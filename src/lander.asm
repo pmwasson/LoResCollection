@@ -31,7 +31,8 @@ MAP_SCREEN_BOTTOM       =  22       ; Must be /2
 ; added every other frame (physicsTick)
 ; Speeds must stay below 1 pixel per frame: collisions back out 1 at a time
 GRAVITY                 = 3
-MAX_SPEED               = 140
+MAX_SPEED               = 140       ; up
+MAX_SIDE                = 100       ; left and right
 MAX_FALL                = 240
 BG_COLOR                = $77   ; for collision detection
 
@@ -149,6 +150,7 @@ loop:
 
     ; Draw foreground
     jsr         drawPlayer
+    jsr         drawFlame
     jsr         drawFuelGauge
 
     ; Show it
@@ -180,8 +182,12 @@ getKey:
 ;-----------------------------------------------------------------------------
 ; Physics tick
 ;   Gravity (or refueling when landed) and thrust, every other frame
+;   Sideways speed fades (about 1/2 s to halve) unless thrusting sideways
 ;-----------------------------------------------------------------------------
 .proc physicsTick
+
+    lda         #0
+    sta         thrusting
 
     lda         gravityVec
     bne         :+
@@ -196,9 +202,10 @@ getKey:
 doneGravity:
 
     lda         BUTTON0
-    bpl         limitSpeed
+    bpl         slowSide
     lda         fuelLevel
-    beq         limitSpeed          ; no fuel
+    beq         slowSide            ; no fuel
+    sta         thrusting           ; (not 0) draw the flame
 
     lda         #GRAVITY
     sta         gravityVec
@@ -222,29 +229,62 @@ doneGravity:
     adc         thrustY1,x
     sta         vecY1
 
+    lda         paddleX
+    cmp         #PADDLE_CENTER
+    bne         limitSpeed
+
+slowSide:                           ; speed -= speed/32 + 1, toward 0
+    lda         vecX1
+    bmi         slowLeft
+    lda         vecX0
+    beq         limitSpeed
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    eor         #$ff                ; vecX0 - A - 1
+    clc
+    adc         vecX0
+    sta         vecX0
+    jmp         limitSpeed
+slowLeft:
+    lda         vecX0
+    eor         #$ff                ; -speed - 1
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    sec                             ; vecX0 + A + 1
+    adc         vecX0
+    sta         vecX0
+    bcc         limitSpeed
+    inc         vecX1               ; reached 0
+
 limitSpeed:
     lda         vecX1
     bmi         leftward
     bne         :+
     lda         vecX0
-    cmp         #MAX_SPEED+1
+    cmp         #MAX_SIDE+1
     bcc         doneX
 :
     lda         #0
     sta         vecX1
-    lda         #MAX_SPEED
+    lda         #MAX_SIDE
     sta         vecX0
     bne         doneX               ; always
 leftward:
     cmp         #$ff
     bne         :+
     lda         vecX0
-    cmp         #256-MAX_SPEED
+    cmp         #256-MAX_SIDE
     bcs         doneX
 :
     lda         #$ff
     sta         vecX1
-    lda         #256-MAX_SPEED
+    lda         #256-MAX_SIDE
     sta         vecX0
 doneX:
 
@@ -275,10 +315,11 @@ doneY:
     rts
 
 ;                                             --V--
-thrustX0:       .byte   256-12, 256-6,  256-3,  0,      3,  6,  12
+thrustX0:       .byte   256-7,  256-4,  256-2,  0,      2,  4,  7
 thrustX1:       .byte   $ff,    $ff,    $ff,    0,      0,  0,  0
-thrustY0:       .byte   256-15, 256-12, 256-9,  256-6,  3,  6,  9       ; center = thrust up
-thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    0,  0,  0
+; Gravity adds 3: center climbs, one step down hovers
+thrustY0:       .byte   256-15, 256-13, 256-11, 256-9,  256-3,  3,  6
+thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    $ff,    0,  0
 
 .endproc
 
@@ -752,6 +793,8 @@ PLAYER_COLLISION_COLOR1 = $90
 
 REFUEL_COLOR = $22
 
+PADDLE_CENTER   = 3                         ; paddleX, paddleY: 0..6
+
 .proc drawPlayer
 
     lda         drawPage
@@ -805,6 +848,86 @@ draw1:
     sta         PLAYER_ROW3_1+5
 :
     rts
+
+.endproc
+
+;-----------------------------------------------------------------------------
+; Draw flame
+;   While thrusting, a flickering flame between the legs, its tip pointing
+;   away from the way the stick pushes. Thrusting down: out of the top.
+;   Only drawn over the background, so it never covers the ground.
+;   Call after detectCollision, which reads the screen
+;-----------------------------------------------------------------------------
+
+FLAME_ROW_TOP   = $728 + PLAYER_XOFFSET     ; 14 (28)
+FLAME_ROW0      = PLAYER_ROW2_0             ; 17 (34)
+FLAME_ROW1      = PLAYER_ROW3_0             ; 18 (36)
+
+.macro FlameByte addr                       ; Y = colors; X kept
+.local skip
+    lda         addr,x
+    cmp         #BG_COLOR
+    bne         skip
+    tya
+    sta         addr,x
+skip:
+.endmacro
+
+.macro FlameBody page
+.local below, tip
+    lda         paddleY
+    cmp         #PADDLE_CENTER+2            ; pushing down?
+    bcc         below
+    ldy         flameTop,x
+    ldx         #2
+    FlameByte   FLAME_ROW_TOP+page
+    inx
+    FlameByte   FLAME_ROW_TOP+page
+    rts
+below:
+    ldy         flameBase,x
+    lda         flameTip,x
+    pha
+    ldx         #2
+    FlameByte   FLAME_ROW0+page
+    inx
+    FlameByte   FLAME_ROW0+page
+    pla
+    tay
+    ldx         paddleX
+    lda         flameLean,x
+    tax
+    FlameByte   FLAME_ROW1+page
+    inx
+    FlameByte   FLAME_ROW1+page
+    rts
+.endmacro
+
+.proc drawFlame
+
+    lda         thrusting
+    bne         :+
+    rts
+:
+    lda         time0                       ; a new shape every 4 frames
+    lsr
+    lsr
+    and         #%11
+    tax
+    lda         drawPage
+    beq         draw0
+    jmp         draw1
+
+draw0:
+    FlameBody   0
+draw1:
+    FlameBody   $400
+
+; low digit = top pixel. $D yellow, $9 orange, $7 background
+flameBase:      .byte       $9D, $DD, $9D, $DD
+flameTip:       .byte       $77, $79, $99, $79
+flameTop:       .byte       $D7, $D9, $97, $D9
+flameLean:      .byte       3, 3, 2, 2, 2, 1, 1     ; tip's left column
 
 .endproc
 
@@ -1174,6 +1297,7 @@ vecY1:              .byte   0
 collisionResult:    .byte   0
 fuelLevel:          .byte   FUEL_LEVEL_MAX
 gravityVec:         .byte   GRAVITY
+thrusting:          .byte   0           ; not 0: engine on (physicsTick)
 
 shipColor0:         .byte   PLAYER_COLOR0
 shipColor1:         .byte   PLAYER_COLOR1
