@@ -12,13 +12,13 @@
 .segment "CODE"
 .org    $2000
 
-; Reuse zero page pointers
-evenPtr0                :=  screenPtr0
-evenPtr1                :=  screenPtr1
-oddPtr0                 :=  maskPtr0
-oddPtr1                 :=  maskPtr1
-tileShiftInit           :=  tempZP
-tileShiftRemainder      :=  temp2ZP
+DEBUG                   =  0        ; 1 = count missed frames (vbl.asm)
+
+; Zero page for decodeRow
+rowPtr0                 :=  maskPtr0    ; tile row below mapPtr
+rowPtr1                 :=  maskPtr1
+tileCol                 :=  $1a
+ringCol                 :=  $ec
 
 START_PLAYER_X          =  7
 START_PLAYER_Y          =  $00C9
@@ -27,7 +27,12 @@ MAP_SCREEN_RIGHT        =  36
 MAP_SCREEN_TOP          =  4        ; Must be /2
 MAP_SCREEN_BOTTOM       =  22       ; Must be /2
 
-GRAVITY                 = 5
+; Speeds are in 1/256 pixel per frame (60 per second). Gravity and thrust are
+; added every other frame (physicsTick)
+; Speeds must stay below 1 pixel per frame: collisions back out 1 at a time
+GRAVITY                 = 3
+MAX_SPEED               = 140
+MAX_FALL                = 240
 BG_COLOR                = $77   ; for collision detection
 
 COLLISION_MASK              =    %11111
@@ -44,6 +49,7 @@ COLLISION_BOTTOM_MID_MASK   = %11110111
     ;----------------------------------
     ; Init game
     ;----------------------------------
+    jsr         initMachine
     jsr         HOME        ; clear screen
     jsr         GR          ; set low-res graphics mode
     sta         MIXCLR
@@ -81,44 +87,21 @@ COLLISION_BOTTOM_MID_MASK   = %11110111
     lda         #>START_PLAYER_Y
     sta         worldY1
 
+    jsr         initTilePairs
+    jsr         resetMap
+
     ;----------------------------------
     ; Main Loop
     ;----------------------------------
 loop:
-    ; Flip page
-    ;-----------
-    lda         PAGE2           ; bit 7 = page2 displayed
-    bmi         switchTo1
-
-    ; switch page 2
-    bit         HISCR           ; display high screen
-    lda         #$00            ; update low screen
-    sta         drawPage
-    beq         :+
-
-switchTo1:
-    bit         LOWSCR          ; display low screen
-    lda         #$04            ; update high screen
-    sta         drawPage
-:
-
     ; Update
     ;---------------
-
-    ; Gravity
-    lda         gravityVec
-    bne         :+
-    jsr         increaseFuel
-    jmp         doneGravity
+    inc         time0
+    lda         time0
+    lsr
+    bcs         :+
+    jsr         physicsTick         ; 30 times a second
 :
-    clc
-    lda         vecY0
-    adc         gravityVec
-    sta         vecY0
-    lda         vecY1
-    adc         #0
-    sta         vecY1
-doneGravity:
 
     ; update player Y
     clc
@@ -128,7 +111,8 @@ doneGravity:
     lda         vecY1
     adc         worldY0
     sta         worldY0
-    lda         vecY1
+    lda         vecY1               ; sign extend
+    adc         worldY1
     sta         worldY1
 
     ; update player X
@@ -142,7 +126,8 @@ doneGravity:
 
     ; Draw screen
     ;---------------
-    jsr         drawTileMap
+    jsr         updateMap
+    jsr         drawMap                     ; also reads the joystick
 
     ; check for collision after drawing map, but before any other drawing
     lda         #PLAYER_COLOR0              ; default to normal color
@@ -166,44 +151,60 @@ doneGravity:
     jsr         drawPlayer
     jsr         drawFuelGauge
 
-    ; Get input
+    ; Show it
     ;---------------
-    ; only read joystick once every 16 frames to speed things up
-    inc         time0
-    lda         time0
-    and         #%1111
+    jsr         waitVBL             ; plays the sound
+    lda         drawPage
+    bne         showPage2
+    sta         LOWSCR              ; page 1 is drawn: display it
+    lda         #$04                ; update high screen
+    sta         drawPage
+    bne         getKey              ; always
+showPage2:
+    sta         HISCR
+    lda         #$00                ; update low screen
+    sta         drawPage
+
+getKey:
+    lda         KBD
+    bpl         :+
+    sta         KBDSTRB
+    cmp         #KEY_ESC
     bne         :+
-    jsr         readJoystick        ; return value 0..107
-    ; quantize joystick
-    lda         paddleX
-    lsr
-    lsr
-    lsr
-    lsr                             ; 0..6
-    sta         paddleX
-    lda         paddleY
-    lsr
-    lsr
-    lsr
-    lsr                             ; 0..6
-    sta         paddleY
+    jmp         monitor
 :
+    jmp         loop
+
+.endproc
+
+;-----------------------------------------------------------------------------
+; Physics tick
+;   Gravity (or refueling when landed) and thrust, every other frame
+;-----------------------------------------------------------------------------
+.proc physicsTick
+
+    lda         gravityVec
+    bne         :+
+    jsr         increaseFuel
+    jmp         doneGravity
+:
+    clc
+    adc         vecY0
+    sta         vecY0
+    bcc         doneGravity
+    inc         vecY1
+doneGravity:
 
     lda         BUTTON0
-    bmi         doButton
-    jmp         getKey
-
-doButton:
+    bpl         limitSpeed
     lda         fuelLevel
-    bne         :+
-    jmp         getKey              ; no fuel
-:
+    beq         limitSpeed          ; no fuel
 
     lda         #GRAVITY
     sta         gravityVec
     jsr         decreaseFuel
 
-    ldx         paddleX
+    ldx         paddleX             ; 0..6
     clc
     lda         vecX0
     adc         thrustX0,x
@@ -211,23 +212,8 @@ doButton:
     lda         vecX1
     adc         thrustX1,x
     sta         vecX1
-    bmi         checkVecXNeg
-    beq         doPaddleY           ; if positive, upper vec must be zero
-    lda         #0
-    sta         vecX1
-    lda         #$ff
-    sta         vecX0               ; Max positive value
-    jmp         doPaddleY
-checkVecXNeg:
-    cmp         #$FF
-    beq         doPaddleY           ; if negative, upper vec must be -1
-    lda         #$ff
-    sta         vecX1
-    lda         #$00
-    sta         vecX0               ; max negative value
 
-doPaddleY:
-    ldx         paddleY
+    ldx         paddleY             ; 0..6
     clc
     lda         vecY0
     adc         thrustY0,x
@@ -235,234 +221,515 @@ doPaddleY:
     lda         vecY1
     adc         thrustY1,x
     sta         vecY1
-    bmi         checkVecYNeg
-    beq         donePaddle          ; if positive, upper vec must be zero
+
+limitSpeed:
+    lda         vecX1
+    bmi         leftward
+    bne         :+
+    lda         vecX0
+    cmp         #MAX_SPEED+1
+    bcc         doneX
+:
+    lda         #0
+    sta         vecX1
+    lda         #MAX_SPEED
+    sta         vecX0
+    bne         doneX               ; always
+leftward:
+    cmp         #$ff
+    bne         :+
+    lda         vecX0
+    cmp         #256-MAX_SPEED
+    bcs         doneX
+:
+    lda         #$ff
+    sta         vecX1
+    lda         #256-MAX_SPEED
+    sta         vecX0
+doneX:
+
+    lda         vecY1
+    bmi         upward
+    bne         :+
+    lda         vecY0
+    cmp         #MAX_FALL+1
+    bcc         doneY
+:
     lda         #0
     sta         vecY1
-    lda         #$ff
-    sta         vecY0               ; Max positive value
-    jmp         donePaddle
-checkVecYNeg:
-    cmp         #$FF
-    beq         donePaddle          ; if negative, upper vec must be -1
+    lda         #MAX_FALL
+    sta         vecY0
+    rts
+upward:
+    cmp         #$ff
+    bne         :+
+    lda         vecY0
+    cmp         #256-MAX_SPEED
+    bcs         doneY
+:
     lda         #$ff
     sta         vecY1
-    lda         #$00
-    sta         vecY0               ; max negative value
-donePaddle:
+    lda         #256-MAX_SPEED
+    sta         vecY0
+doneY:
+    rts
 
-getKey:
-    lda         KBD
-    bmi         :+
-    jmp         loop
-:
-    sta         KBDSTRB
-
-    cmp         #KEY_ESC
-    bne         :+
-    sta         KBDSTRB
-    jmp         monitor
-:
-
-    jmp         loop
-;                                             --V--                 XX
-thrustX0:       .byte   256-20, 256-10, 256-5,  0,      5,  10, 20, 20
-thrustX1:       .byte   $ff,    $ff,    $ff,    0,      0,  0,  0,  0
-thrustY0:       .byte   256-25, 256-20, 256-15, 256-10, 5, 10,  15, 15   ; center = thrust up
-thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    0,  0,  0,  0
+;                                             --V--
+thrustX0:       .byte   256-12, 256-6,  256-3,  0,      3,  6,  12
+thrustX1:       .byte   $ff,    $ff,    $ff,    0,      0,  0,  0
+thrustY0:       .byte   256-15, 256-12, 256-9,  256-6,  3,  6,  9       ; center = thrust up
+thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    0,  0,  0
 
 .endproc
 
 
-.proc drawTileMap
+;-----------------------------------------------------------------------------
+; Map drawing
+;
+; Decoding tiles for the whole view every frame took ~1.8 frames. Instead the
+; ring keeps the map rows around the view already decoded to screen bytes,
+; and each frame only decodes the rows that scroll into view (1 per pixel
+; moved up or down). drawMap then just copies.
+;
+; A screen byte is 2 pixels, so scrolling by 1 pixel needs different bytes.
+; The ring has a line for every map pixel row y: the bytes of rows y (top
+; pixel) and y+1. A view at an even y uses the even lines, an odd y the odd
+; ones. Lines are 128 bytes, the full width of the map, so moving sideways
+; costs nothing. Line y is at mapRing + (y mod 64) * 128.
+;-----------------------------------------------------------------------------
 
-    ;----------------------------------
-    ; Setup
+MAP_PIXELS          = MAP_HEIGHT*4
+MAP_LINES           = MAP_SCREEN_BOTTOM-MAP_SCREEN_TOP      ; screen bytes high
+MAP_LAST_LINE       = MAP_LINES*2-2                         ; from the view's top
 
-    lda         worldX
+tilePairs           := $5B00            ; 5 pages, see initTilePairs
+tilePair0           := tilePairs+$000   ; tile rows 0,1
+tilePair1           := tilePairs+$100   ; tile rows 1,2
+tilePair2           := tilePairs+$200   ; tile rows 2,3
+tileTop3            := tilePairs+$300   ; tile row 3 as the top pixel
+tileBottom0         := tilePairs+$400   ; tile row 0 as the bottom pixel
+mapRing             := $6000            ; 64 lines of 128 bytes ($6000-$7FFF)
+
+;-----------------------------------------------------------------------------
+; initTilePairs
+;   Screen bytes for each pair of rows of each tile column in mapTiles
+;-----------------------------------------------------------------------------
+.proc initTilePairs
+
+    ldx         #0
+loop:
+    lda         mapTiles,x          ; bit 0 = top row
+    and         #%0011
+    tay
+    lda         pairColor,y
+    sta         tilePair0,x
+    lda         mapTiles,x
     lsr
-    lsr                     ; / 4
-    sta         mapCol
+    and         #%0011
+    tay
+    lda         pairColor,y
+    sta         tilePair1,x
+    lda         mapTiles,x
+    lsr
+    lsr
+    and         #%0011
+    tay
+    lda         pairColor,y
+    sta         tilePair2,x
+    lsr
+    lsr
+    lsr
+    lsr
+    sta         tileTop3,x
+    lda         tilePair0,x
+    asl
+    asl
+    asl
+    asl
+    sta         tileBottom0,x
+    inx
+    bne         loop
+    rts
+
+.endproc
+
+;-----------------------------------------------------------------------------
+; resetMap
+;   Decode every line of the view. Call after setting worldY to a new place
+;-----------------------------------------------------------------------------
+.proc resetMap
 
     lda         worldY0
-    lsr
-    lsr                     ; / 4
-    sta         mapRow
+    sta         mapY0
+    sta         rowY0
+    lda         worldY1
+    sta         mapY1
+    sta         rowY1
+    lda         #MAP_LAST_LINE+1
+    sta         count
+loop:
+    jsr         decodeRow
+    inc         rowY0
+    bne         :+
+    inc         rowY1
+:
+    dec         count
+    bne         loop
+    rts
 
-    asl
-    asl
-    asl
-    asl
-    asl                     ; * 32 (MAP_WIDTH)
+count:          .byte   0
 
+.endproc
+
+;-----------------------------------------------------------------------------
+; updateMap
+;   Move the decoded view (mapY) to worldY, a pixel at a time
+;-----------------------------------------------------------------------------
+.proc updateMap
+
+    sec
+    lda         worldY0
+    sbc         mapY0
+    tax
+    lda         worldY1
+    sbc         mapY1
+    bmi         up
+    bne         down
+    txa
+    bne         down
+    rts
+
+down:
+    inc         mapY0
+    bne         :+
+    inc         mapY1
+:
     clc
-    adc         mapCol
-    sta         mapPtr0
+    lda         mapY0
+    adc         #MAP_LAST_LINE
+    sta         rowY0
+    lda         mapY1
+    adc         #0
+    sta         rowY1
+    jsr         decodeRow
+    jmp         updateMap
 
-    lda         mapRow
+up:
+    lda         mapY0
+    bne         :+
+    dec         mapY1
+:
+    dec         mapY0
+    lda         mapY0
+    sta         rowY0
+    lda         mapY1
+    sta         rowY1
+    jsr         decodeRow
+    jmp         updateMap
+
+.endproc
+
+;-----------------------------------------------------------------------------
+; decodeRow
+;   Decode map pixel rows rowY and rowY+1 into their line in the ring
+;   Above and below the map it wraps around (solid border on this map)
+;   ~2,200 cycles, ~3,700 if the rows are in different tiles
+;-----------------------------------------------------------------------------
+.proc decodeRow
+
+    ; ring line
+    lda         rowY0
+    and         #63
+    lsr                             ; carry = odd line
+    ora         #>mapRing
+    sta         store0+2
+    sta         store1+2
+    sta         store2+2
+    sta         store3+2
+    sta         storeB0+2
+    sta         storeB1+2
+    sta         storeB2+2
+    sta         storeB3+2
+    lda         #0
+    ror
+    sta         store0+1
+    sta         storeB0+1
+    ora         #1
+    sta         store1+1
+    sta         storeB1+1
+    eor         #3
+    sta         store2+1
+    sta         storeB2+1
+    ora         #1
+    sta         store3+1
+    sta         storeB3+1
+
+    ; map row (0..MAP_PIXELS-1)
+    lda         rowY0
+    sta         mapPtr0
+    lda         rowY1
+    bpl         :+
+    clc
+    lda         mapPtr0
+    adc         #<MAP_PIXELS
+    sta         mapPtr0
+    lda         rowY1
+    adc         #>MAP_PIXELS
+    jmp         inMap
+:
+    lda         mapPtr0
+    cmp         #<MAP_PIXELS
+    lda         rowY1
+    sbc         #>MAP_PIXELS
+    bcc         :+
+    tax
+    lda         mapPtr0
+    sbc         #<MAP_PIXELS
+    sta         mapPtr0
+    txa
+    jmp         inMap
+:
+    lda         rowY1
+inMap:
+
+    ; mapPtr = map + (y / 4) * MAP_WIDTH
+    asl
+    asl
+    asl
+    sta         mapPtr1
+    lda         mapPtr0
+    and         #%11
+    tax                             ; X = row in the tile
+    lda         mapPtr0
     lsr
     lsr
-    lsr                     ; / 8 (256/MAP_WIDTH)
+    lsr
+    lsr
+    lsr
+    ora         mapPtr1
     clc
     adc         #>map
     sta         mapPtr1
-
-    lda         worldX
-    and         #%11
-    sta         mapOffsetX
-
-    lda         worldY0
-    and         #%11
-    sta         mapOffsetY
-    tax
-    lda         nibbleShiftInit,x
-    sta         tileShiftInit
-    lda         nibbleShiftRemainder,x
-    sta         tileShiftRemainder
-
-    lda         #MAP_SCREEN_TOP
-    sta         screenRow
-
-    jsr         updateSound          ; call need to be equally spaced in time
-
-    ;-------------------------------------------
-    ; Copy first row of map tiles to buffer
-    ; (throw away init and just use remainder)
-
-    ldy         #MAP_SCREEN_LEFT
-    sty         tileBufferIndex
-
-    ; initial horizontal offset
-    ldy         #0
-    sty         mapIndex
-    lda         (mapPtr0),y
-    clc
-    adc         mapOffsetX
-    jmp         :+
-
-tileBufferLoop1:
-    ldy         mapIndex
-    lda         (mapPtr0),y         ; read map
-:
-    sta         tileIdx
-    ldy         tileBufferIndex
-tileByteLoop1:
-    ldx         tileIdx
-    lda         mapTiles,x          ; read tile slice
-    ora         tileShiftRemainder
-    tax
-    lda         nibbleShiftTable,x  ; shift by vertical offset
-    sta         tileBuffer,y
-    iny
-    cpy         #MAP_SCREEN_RIGHT
-    beq         tileBufferDone1
-    inc         tileIdx
-    lda         tileIdx
-    and         #$3
-    bne         tileByteLoop1       ; repeat for remaining slices
-    sty         tileBufferIndex
-    inc         mapIndex
-    jmp         tileBufferLoop1
-tileBufferDone1:
-
-screenRowLoop:
-    jsr         updateSound         ; call need to be equally spaced in time
-    ldy         screenRow
-
-    ;----------------------------------
-    ; Set screen pointers for
-    ; 2 aligned rows
-    lda         lineOffset,y
-    sta         evenPtr0
-    ora         #$80
-    sta         oddPtr0
-    lda         linePage,y
-    clc
-    adc         drawPage
-    sta         evenPtr1
-    sta         oddPtr1
-
-    ;----------------------------------------
-    ; Copy rows and output to screen
-
-    ldy         #MAP_SCREEN_LEFT
-    sty         tileBufferIndex
-
     lda         mapPtr0
-    clc
-    adc         #MAP_WIDTH
+    and         #%11100
+    asl
+    asl
+    asl
     sta         mapPtr0
-    lda         mapPtr1
-    adc         #0
-    sta         mapPtr1
 
-    ; initial horizontal offset
     ldy         #0
-    sty         mapIndex
-    lda         (mapPtr0),y
+    sty         tileCol
+    sty         ringCol
+
+    cpx         #3
+    beq         twoTiles
+
+    ; both pixels in the same tile
+    txa
     clc
-    adc         mapOffsetX
-    jmp         :+
-
-tileBufferLoop2:
-    ldy         mapIndex
-    lda         (mapPtr0),y         ; read map
-:
-    sta         tileIdx
-    ldy         tileBufferIndex
-tileByteLoop2:
-    ldx         tileIdx
-    lda         mapTiles,x          ; read tile slice
-    ora         tileShiftInit
+    adc         #>tilePairs
+    sta         load0+2
+    sta         load1+2
+    sta         load2+2
+    sta         load3+2
+loop:
+    ldy         tileCol
+    lda         (mapPtr0),y
     tax
-    lda         nibbleShiftTable,x  ; shift by vertical offset
-    ora         tileBuffer,y        ; combine prev remainder with new init
-    tax                             ; look up colors
-    lda         evenColor,x
-    sta         (evenPtr0),y
-    lda         oddColor,x
-    sta         (oddPtr0),y
-
-    ldx         tileIdx
-    lda         mapTiles,x          ; read tile slice
-    ora         tileShiftRemainder
-    tax
-    lda         nibbleShiftTable,x  ; shift by vertical offset
-    sta         tileBuffer,y        ; store init for next loop
-
-    iny
-    cpy         #MAP_SCREEN_RIGHT
-    bcs         tileBufferDone2
-    inc         tileIdx
-    lda         tileIdx
-    and         #$3
-    bne         tileByteLoop2       ; repeat for remaining slices
-    sty         tileBufferIndex
-    inc         mapIndex
-    jmp         tileBufferLoop2
-tileBufferDone2:
-
-    inc         screenRow
-    inc         screenRow
-    ldy         screenRow
-    cpy         #MAP_SCREEN_BOTTOM
-    beq         drawMapDone
-    jmp         screenRowLoop
-
-drawMapDone:
+    ldy         ringCol
+load0:
+    lda         tilePair0+0,x
+store0:
+    sta         mapRing+0,y
+load1:
+    lda         tilePair0+1,x
+store1:
+    sta         mapRing+1,y
+load2:
+    lda         tilePair0+2,x
+store2:
+    sta         mapRing+2,y
+load3:
+    lda         tilePair0+3,x
+store3:
+    sta         mapRing+3,y
+    inc         tileCol
+    tya
+    clc
+    adc         #4
+    sta         ringCol
+    bpl         loop                ; 128 columns
     rts
 
-mapRow:             .byte   0
-mapCol:             .byte   0
-mapIndex:           .byte   0
-
-mapOffsetX:         .byte   0
-mapOffsetY:         .byte   0
-
-screenRow:          .byte   0
-tileBufferIndex:    .byte   0
+    ; last row of one tile, first row of the tile below
+twoTiles:
+    clc
+    lda         mapPtr0
+    adc         #MAP_WIDTH
+    sta         rowPtr0
+    lda         mapPtr1
+    adc         #0
+    cmp         #>(map + MAP_WIDTH*MAP_HEIGHT)
+    bne         :+
+    lda         #>map               ; wrap to the first row
+:
+    sta         rowPtr1
+loopB:
+    ldy         tileCol
+    lda         (mapPtr0),y
+    tax
+    lda         (rowPtr0),y
+    tay
+    lda         tileTop3+0,x
+    ora         tileBottom0+0,y
+    sta         tempZP
+    lda         tileTop3+1,x
+    ora         tileBottom0+1,y
+    sta         temp2ZP
+    lda         tileTop3+2,x
+    ora         tileBottom0+2,y
+    sta         tileIdx
+    lda         tileTop3+3,x
+    ora         tileBottom0+3,y
+    ldy         ringCol
+storeB3:
+    sta         mapRing+3,y
+    lda         tempZP
+storeB0:
+    sta         mapRing+0,y
+    lda         temp2ZP
+storeB1:
+    sta         mapRing+1,y
+    lda         tileIdx
+storeB2:
+    sta         mapRing+2,y
+    inc         tileCol
+    tya
+    clc
+    adc         #4
+    sta         ringCol
+    bpl         loopB
+    rts
 
 .endproc
+
+;-----------------------------------------------------------------------------
+; drawMap
+;   Copy the view from the ring to the page being drawn (drawPage), and read
+;   the joystick on the way: the paddle timers are started here and checked
+;   at 6 columns (see paddleTap), so reading costs almost nothing and is done
+;   every frame. Sets paddleX and paddleY to 0..6
+;-----------------------------------------------------------------------------
+.macro DrawMapBody page
+    ; point each line's load at its ring line
+    lda         mapY0
+    and         #63
+    lsr                             ; carry = odd line
+    tax
+    lda         #0
+    ror
+    sta         ringFirst           ; low byte of the line: $00 or $80
+    eor         #$80
+    sta         ringEnd             ; just past its last column
+    .repeat ::MAP_LINES, I
+    lda         ringPage+I,x
+    sta         .ident(.sprintf("line%d", I))+2
+    .endrepeat
+
+    lda         worldX
+    and         #$7f
+    ora         ringFirst
+    tay
+
+    ldx         #0
+    stx         paddleX
+    stx         paddleY
+    stx         tapIndex
+    lda         tapColumns
+    sta         tapColumn
+    ldx         #MAP_SCREEN_LEFT
+    bit         GCRESET             ; start the paddle timers (and clear the
+                                    ;   IIc's VBL flag)
+loop:                               ; 182 cycles a column
+    .repeat ::MAP_LINES, I
+    .ident(.sprintf("line%d", I)):
+    lda         mapRing,y
+    sta         page + ((I+::MAP_SCREEN_TOP) .mod 8)*$80 + ((I+::MAP_SCREEN_TOP)/8)*$28,x
+    .endrepeat
+    iny
+    cpy         ringEnd
+    bne         :+
+    ldy         ringFirst           ; wrap around the map
+:
+    inx
+    cpx         tapColumn
+    beq         :+
+    jmp         loop
+:
+    cpx         #MAP_SCREEN_RIGHT
+    beq         :+
+    jsr         paddleTap
+    jmp         loop
+:
+    rts
+.endmacro
+
+.proc drawMap
+    lda         drawPage
+    beq         drawMap1
+    jmp         drawMap2
+.endproc
+
+.proc drawMap1
+    DrawMapBody $400
+.endproc
+
+.proc drawMap2
+    DrawMapBody $800
+.endproc
+
+;-----------------------------------------------------------------------------
+; paddleTap
+;   Count the taps each paddle timer is still running at. Keeps X and Y
+;   Paddle value (0..255) at each tap: ~35, 70, 110, 165, 200, 240
+;-----------------------------------------------------------------------------
+.proc paddleTap
+    lda         GC0
+    bpl         :+
+    inc         paddleX
+:
+    lda         GC1
+    bpl         :+
+    inc         paddleY
+:
+    stx         saveX
+    inc         tapIndex
+    ldx         tapIndex
+    lda         tapColumns,x
+    sta         tapColumn
+    ldx         saveX
+    rts
+
+saveX:          .byte   0
+.endproc
+
+tapColumns:     .byte   MAP_SCREEN_LEFT+2, MAP_SCREEN_LEFT+4, MAP_SCREEN_LEFT+6
+                .byte   MAP_SCREEN_LEFT+9, MAP_SCREEN_LEFT+11, MAP_SCREEN_LEFT+13
+                .byte   MAP_SCREEN_RIGHT
+
+ringPage:                           ; page of ring lines 0,2,4.. (and 1,3,5..)
+    .repeat 32+MAP_LINES, I
+    .byte       >mapRing + (I .mod 32)
+    .endrepeat
+
+mapY0:          .byte   0           ; worldY of the decoded view
+mapY1:          .byte   0
+rowY0:          .byte   0           ; decodeRow's row
+rowY1:          .byte   0
+ringFirst:      .byte   0
+ringEnd:        .byte   0
+tapIndex:       .byte   0
+tapColumn:      .byte   0
 
 ;-----------------------------------------------------------------------------
 ; Draw Player
@@ -579,10 +846,6 @@ collision0:
     beq         :+
     ora         #COLLISION_BOTTOM_RIGHT
 :
-    cpy         PLAYER_ROW2_0+5
-    beq         :+
-    ora         #COLLISION_BOTTOM_RIGHT
-:
     ; for bottom mid, should check all 4 location, but just check 2 middle are clear
     ; This is done by ORing +2 and the ANDing +3 if not set.
     ; This could result in BOTTOM being set without right/left or mid, which can
@@ -659,6 +922,9 @@ collision1:
     bcc         :+
     ; Move down
     inc         worldY0
+    bne         down
+    inc         worldY1
+down:
     sty         posY
 :
     ror
@@ -676,6 +942,10 @@ collision1:
     ror
     bcc         :+
     ; Move up
+    ldx         worldY0
+    bne         up
+    dec         worldY1
+up:
     dec         worldY0
     sty         posY
 :
@@ -683,6 +953,8 @@ collision1:
     bcc         :+
     ; Land
     sty         gravityVec
+    ldx         #SOUND_LAND
+    jsr         playSound
 :
     rts
 
@@ -697,7 +969,7 @@ FUEL_COLOR_EMPTY        = $00
 FUEL_COLOR_GOOD         = $44
 FUEL_COLOR_WARN         = $DD
 FUEL_COLOR_LOW          = $99
-FUEL_MAX_CONSUMPTION    = 10
+FUEL_MAX_CONSUMPTION    = 9         ; physics ticks per unit of fuel
 
 FUEL_LEVEL_MAX          = 39
 
@@ -717,6 +989,16 @@ FUEL_LEVEL_MAX          = 39
 :
     ldx         #SOUND_REFUEL
     jsr         playSound
+    lda         soundActive
+    cmp         #SOUND_REFUEL
+    bne         :+
+    lda         fuelLevel                   ; pitch rises as the tank fills
+    asl
+    adc         fuelLevel                   ; (carry clear)
+    eor         #$ff
+    adc         #180+1                      ; 180 - 3 * fuelLevel
+    sta         soundPitch
+:
     jmp         updateFuel
 .endproc
 
@@ -824,6 +1106,7 @@ draw1:
 ;  Exit to monitor
 ;-----------------------------------------------------------------------------
 .proc monitor
+    jsr         quitMachine
     jsr         TEXT
 
     ; Set ctrl-y vector
@@ -873,16 +1156,15 @@ quitParams:
 
 .include "inline_print.asm"
 .include "grlib.asm"
-.include "sound.asm"
+.include "vbl.asm"
 
 ;-----------------------------------------------------------------------------
 ; Globals
 ;-----------------------------------------------------------------------------
 time0:              .byte   0
-worldX:             .byte   0
-worldY0:            .byte   0
+worldX:             .byte   0   ; view's left column (signed)
+worldY0:            .byte   0   ; view's top row (signed 16-bit)
 worldY1:            .byte   0
-mapPaddleX:         .byte   0
 posX:               .byte   0   ; sub pixel
 posY:               .byte   0   ; sub pixel
 vecX0:              .byte   0
@@ -937,27 +1219,11 @@ collisionResultTable:                                                           
     .byte   RESULT_UP_LEFT, RESULT_ALL_LEFT,    RESULT_LAND,        RESULT_ALL_STOP     ; 11100  11101  11110  11111
 
 
-; 44 bytes
-tileBuffer:         .res    44                  ; include some padding
-
-; 128 bytes
-nibbleShiftTable:
-        .byte   $0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $A, $B, $C, $D, $E, $F      ; shift 0
-        .byte   $0, $2, $4, $6, $8, $A, $C, $E, $0, $2, $4, $6, $8, $A, $C, $E      ; shift 1
-        .byte   $0, $4, $8, $C, $0, $4, $8, $C, $0, $4, $8, $C, $0, $4, $8, $C      ; shift 2
-        .byte   $0, $8, $0, $8, $0, $8, $0, $8, $0, $8, $0, $8, $0, $8, $0, $8      ; shift 3
-        .byte   $0, $0, $0, $0, $0, $0, $0, $0, $0, $0, $0, $0, $0, $0, $0, $0      ; shift -4.. or +4...
-        .byte   $0, $0, $0, $0, $0, $0, $0, $0, $1, $1, $1, $1, $1, $1, $1, $1      ; shift -3
-        .byte   $0, $0, $0, $0, $1, $1, $1, $1, $2, $2, $2, $2, $3, $3, $3, $3      ; shift -2
-        .byte   $0, $0, $1, $1, $2, $2, $3, $3, $4, $4, $5, $5, $6, $6, $7, $7      ; shift -1
-
-; 8 bytes
-                                                    ; Offset 0   1   2   3
-nibbleShiftInit:        .byte   $40, $30, $20, $10  ;        4,  3,  2,  1
-nibbleShiftRemainder:   .byte   $00, $70, $60, $50  ;        0, -1, -2, -3
-
-; 16x2 (32) bytes
-evenColor:          .byte   $77, $71, $17, $11, $77, $71, $17, $11, $77, $71, $17, $11, $77, $71, $17, $11
-oddColor:           .byte   $77, $77, $77, $77, $71, $71, $71, $71, $17, $17, $17, $17, $11, $11, $11, $11
+; Color bytes of 2 pixels, bit 0 = top pixel, bit 1 = bottom pixel
+pairColor:          .byte   $77, $71, $17, $11
 
 .include "..\build\landerMap.asm"
+
+.assert MAP_WIDTH = 32, error, "The map must be 32 tiles wide"
+.assert MAP_HEIGHT .mod 8 = 0, error, "The map height must be a multiple of 8 tiles"
+.assert * <= tilePairs, error, "Code and map run into tilePairs"

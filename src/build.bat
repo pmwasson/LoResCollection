@@ -19,7 +19,7 @@ python3 ..\scripts\extractImage2B.py ..\images\power-ups.png ..\build\power-ups.
 
 :: Lander
 ca65 -I ..\src -t apple2 ..\src\lander.asm -l lander.dis -o ..\build\lander.o || exit
-cl65 -I ..\src -t apple2 -u __EXEHDR__ ..\src\lander.asm apple2.lib  -o lander.apple2 -C ..\src\start2000.cfg || exit
+cl65 -g -I ..\src -t apple2 -u __EXEHDR__ ..\src\lander.asm apple2.lib  -o lander.apple2 -C ..\src\start2000.cfg -Ln lander.lbl || exit
 
 :: Robo
 ca65 -I ..\src -t apple2 ..\src\robo.asm -l robo.dis -o ..\build\robo.o || exit
