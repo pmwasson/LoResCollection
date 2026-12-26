@@ -212,6 +212,7 @@ missedFrames:   .byte   0
     dex                             ; 5 cycles per count
     bne         :-
     bit         soundLength
+    bvs         soft
     bpl         toggle
     lda         soundNoise          ; 8-bit LFSR
     asl
@@ -223,6 +224,14 @@ missedFrames:   .byte   0
 toggle:
     sta         SPEAKER
 done:
+    rts
+soft:                               ; a pulse too short for the speaker to
+    sta         SPEAKER             ;   move far: much quieter
+    nop
+    nop
+    nop
+    nop
+    sta         SPEAKER
     rts
 .endproc
 
@@ -239,7 +248,7 @@ done:
     sta         soundPitch
     dec         soundLength
     lda         soundLength
-    and         #$7f                ; bit 7 = noise
+    and         #$3f                ; bit 7 = noise, bit 6 = soft
     beq         loadSoundStep
 done:
     rts
@@ -283,7 +292,8 @@ done:
 
 ;-----------------------------------------------------------------------------
 ; Sounds: steps of length, pitch, slide (length 0 = end)
-;   length: frames (1/60 s), + NOISE for noise
+;   length: frames (1/60 s, at most 63), + NOISE for noise, or + SOFT for a
+;           quiet tone (an octave higher for the same pitch)
 ;   pitch:  half period = 5 * pitch + ~40 cycles. Keep it between 1 and 200
 ;           for the whole slide: waitVBL checks for the blank once per half
 ;           period, so a low sound makes the frame start late
@@ -291,25 +301,38 @@ done:
 ; Table order is the priority (first = lowest)
 ;-----------------------------------------------------------------------------
 NOISE           = $80
+SOFT            = $40
 
 SOUND_OFF       = soundOff    - soundTable
+SOUND_PING      = soundPing   - soundTable
 SOUND_ENGINE    = soundEngine - soundTable
+SOUND_FOUND     = soundFound  - soundTable
 SOUND_BUMP      = soundBump   - soundTable
 SOUND_REFUEL    = soundRefuel - soundTable
 SOUND_LAND      = soundLand   - soundTable
 SOUND_CHARM     = soundCharm  - soundTable
+SOUND_BOARD     = soundBoard  - soundTable
+SOUND_SAFE      = soundSafe   - soundTable
 SOUND_DEAD      = soundDead   - soundTable
 SOUND_WAKEUP    = soundWakeup - soundTable
+SOUND_WIN       = soundWin    - soundTable
+SOUND_CRASH     = soundCrash  - soundTable
 
 soundTable:
 soundOff:       .byte   0
+soundPing:      .byte   SOFT+2,180,0,  0
 soundEngine:    .byte   NOISE+4,60,4,  0
+soundFound:     .byte   SOFT+4,150,0,  SOFT+4,110,0,  0
 soundBump:      .byte   3,120,20,  0
 soundRefuel:    .byte   3,180,0,  0                 ; (pitch: see increaseFuel)
 soundLand:      .byte   NOISE+3,90,20,  4,150,12,  0
 soundCharm:     .byte   5,95,0,  5,75,0,  5,63,0,  12,46,0,  0
+soundBoard:     .byte   4,110,250,  6,70,252,  0     ; (slides: 250 = -6)
+soundSafe:      .byte   5,63,0,  5,50,0,  10,42,0,  0
 soundDead:      .byte   10,80,2,  10,110,2,  30,140,2,  0
 soundWakeup:    .byte   8,127,0,  8,95,0,  8,75,0,  16,63,0,  0
+soundWin:       .byte   8,95,0,  8,75,0,  8,63,0,  12,46,0,  6,63,0,  30,46,0,  0
+soundCrash:     .byte   NOISE+15,40,4,  NOISE+40,100,2,  0
 .assert * - soundTable < 256, error, "soundTable is over 256 bytes"
 
 ;-----------------------------------------------------------------------------

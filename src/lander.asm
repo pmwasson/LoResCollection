@@ -20,8 +20,6 @@ rowPtr1                 :=  maskPtr1
 tileCol                 :=  $1a
 ringCol                 :=  $ec
 
-START_PLAYER_X          =  7
-START_PLAYER_Y          =  $00C9
 MAP_SCREEN_LEFT         =  2
 MAP_SCREEN_RIGHT        =  36
 MAP_SCREEN_TOP          =  4        ; Must be /2
@@ -31,9 +29,10 @@ MAP_SCREEN_BOTTOM       =  22       ; Must be /2
 ; added every other frame (physicsTick)
 ; Speeds must stay below 1 pixel per frame: collisions back out 1 at a time
 GRAVITY                 = 3
-MAX_SPEED               = 140       ; up
+MAX_SPEED               = 110       ; up (it coasts on: slower = less overshoot)
 MAX_SIDE                = 100       ; left and right
 MAX_FALL                = 240
+STRAND_TICKS            = 150       ; physics ticks without fuel (5 s)
 BG_COLOR                = $77   ; for collision detection
 
 COLLISION_MASK              =    %11111
@@ -75,21 +74,8 @@ COLLISION_BOTTOM_MID_MASK   = %11110111
     ldx         #SOUND_WAKEUP
     jsr         playSound
 
-    lda         #0
-    sta         fuelLevel
-
-    lda         #0
-    sta         posX
-    sta         posY
-    lda         #START_PLAYER_X
-    sta         worldX
-    lda         #<START_PLAYER_Y
-    sta         worldY0
-    lda         #>START_PLAYER_Y
-    sta         worldY1
-
     jsr         initTilePairs
-    jsr         resetMap
+    jsr         startGame
 
     ;----------------------------------
     ; Main Loop
@@ -98,11 +84,22 @@ loop:
     ; Update
     ;---------------
     inc         time0
+    lda         crashTimer
+    beq         flying
+    dec         crashTimer
+    bne         :+
+    jsr         placeOnPad          ; back at the checkpoint
+:
+    jmp         drawScreen
+flying:
     lda         time0
     lsr
     bcs         :+
     jsr         physicsTick         ; 30 times a second
+    jmp         move
 :
+    jsr         peopleTick          ; the other frames
+move:
 
     ; update player Y
     clc
@@ -127,31 +124,58 @@ loop:
 
     ; Draw screen
     ;---------------
+drawScreen:
     jsr         updateMap
     jsr         drawMap                     ; also reads the joystick
 
+    lda         crashTimer
+    beq         :+
+    jsr         drawHouse
+    jsr         drawPeople
+    jsr         drawExplosion
+    jmp         drawGauges
+:
+
     ; check for collision after drawing map, but before any other drawing
-    lda         #PLAYER_COLOR0              ; default to normal color
-    sta         shipColor0
-    lda         #PLAYER_COLOR1
-    sta         shipColor1
+    lda         #SHIP_COLOR                 ; default to normal color
+    sta         shipColor
+    ldx         vecY1                       ; too fast to land: yellow legs
+    bmi         :+
+    ldx         vecY0
+    cpx         #LAND_SPEED+1
+    bcc         :+
+    lda         #SHIP_FAST_COLOR
+:
+    sta         legColor
     jsr         detectCollision
     and         #COLLISION_MASK             ; this isn't really needed, just being cautious
     sta         collisionResult
-    beq         :+
-    lda         #PLAYER_COLLISION_COLOR0
-    sta         shipColor0
-    lda         #PLAYER_COLLISION_COLOR1
-    sta         shipColor1
+    beq         noCollision
+    lda         #SHIP_HIT_COLOR
+    sta         shipColor
+    sta         legColor
+    jsr         checkCrash
+    bcc         bump
+    jsr         startCrash
+    jmp         noCollision
+bump:
     ldx         #SOUND_BUMP
     jsr         playSound
     jsr         resolveCollision
-:
+noCollision:
 
     ; Draw foreground
+    jsr         drawHouse
+    jsr         drawPeople
     jsr         drawPlayer
     jsr         drawFlame
+    jsr         radarScan
+    jsr         radarSweep
+    jsr         drawRadar
+drawGauges:
     jsr         drawFuelGauge
+    jsr         drawStatus
+    jsr         drawMiniMap
 
     ; Show it
     ;---------------
@@ -175,8 +199,29 @@ getKey:
     bne         :+
     jmp         monitor
 :
+    cmp         #KEY_RETURN         ; back to the checkpoint, or a new game
+    bne         :+                  ;   when everyone is safe
+    lda         safeCount
+    cmp         #PEOPLE
+    bne         giveUp
+    jsr         startGame
+    jmp         loop
+giveUp:
+    jsr         losePeople
+    jsr         placeOnPad
+:
     jmp         loop
 
+.endproc
+
+;-----------------------------------------------------------------------------
+; Start game: everyone waiting, the ship on the first pad (the lowest)
+;-----------------------------------------------------------------------------
+.proc startGame
+    jsr         startPeople
+    lda         #0
+    sta         lastPad
+    jmp         placeOnPad
 .endproc
 
 ;-----------------------------------------------------------------------------
@@ -191,6 +236,8 @@ getKey:
 
     lda         gravityVec
     bne         :+
+    lda         onPad               ; only pads have fuel
+    bmi         doneGravity
     jsr         increaseFuel
     jmp         doneGravity
 :
@@ -201,14 +248,26 @@ getKey:
     inc         vecY1
 doneGravity:
 
+    lda         fuelLevel
+    bne         haveFuel
+    inc         strandTimer         ; no fuel: time to glide to a pad, then
+    lda         strandTimer         ;   give up (refueling clears it)
+    cmp         #STRAND_TICKS
+    bcc         slowSide
+    jmp         startCrash
+haveFuel:
+    lda         #0
+    sta         strandTimer
     lda         BUTTON0
     bpl         slowSide
-    lda         fuelLevel
-    beq         slowSide            ; no fuel
     sta         thrusting           ; (not 0) draw the flame
 
-    lda         #GRAVITY
+    lda         #GRAVITY            ; heavier with people aboard
+    clc
+    adc         aboard
     sta         gravityVec
+    lda         #$ff
+    sta         onPad
     jsr         decreaseFuel
 
     ldx         paddleX             ; 0..6
@@ -221,9 +280,15 @@ doneGravity:
     sta         vecX1
 
     ldx         paddleY             ; 0..6
+    lda         thrustY0,x
+    cpx         #PADDLE_CENTER+1    ; hover: exactly against gravity
+    bne         :+
+    sec
+    lda         #0
+    sbc         gravityVec
+:
     clc
-    lda         vecY0
-    adc         thrustY0,x
+    adc         vecY0
     sta         vecY0
     lda         vecY1
     adc         thrustY1,x
@@ -317,7 +382,7 @@ doneY:
 ;                                             --V--
 thrustX0:       .byte   256-7,  256-4,  256-2,  0,      2,  4,  7
 thrustX1:       .byte   $ff,    $ff,    $ff,    0,      0,  0,  0
-; Gravity adds 3: center climbs, one step down hovers
+; Gravity adds 3 (+1 per person aboard): center climbs, one step down hovers
 thrustY0:       .byte   256-15, 256-13, 256-11, 256-9,  256-3,  3,  6
 thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    $ff,    0,  0
 
@@ -406,6 +471,9 @@ loop:
     lda         worldY1
     sta         mapY1
     sta         rowY1
+    lda         #0
+    sta         linesAbove
+    sta         linesBelow
     lda         #MAP_LAST_LINE+1
     sta         count
 loop:
@@ -425,9 +493,19 @@ count:          .byte   0
 ;-----------------------------------------------------------------------------
 ; updateMap
 ;   Move the decoded view (mapY) to worldY, a pixel at a time
+;
+;   A line takes ~2,300-3,700 cycles, and a bounce can move the view 2 pixels
+;   in one frame. So a frame that didn't need to decode anything decodes a
+;   line ahead, up to MAP_AHEAD above and below the view (linesAbove,
+;   linesBelow). The most is 14: the ring has 64 lines, the view uses 35
 ;-----------------------------------------------------------------------------
+MAP_AHEAD           = 6
+
 .proc updateMap
 
+    lda         #0
+    sta         decoded
+loop:
     sec
     lda         worldY0
     sbc         mapY0
@@ -438,22 +516,51 @@ count:          .byte   0
     bne         down
     txa
     bne         down
+
+    ; there: get a line ahead if there's time, first the way we're going
+    lda         decoded
+    bne         done
+    lda         vecY1
+    bpl         belowFirst
+    lda         linesAbove
+    cmp         #MAP_AHEAD
+    bcc         aheadAbove
+    lda         linesBelow
+    cmp         #MAP_AHEAD
+    bcc         aheadBelow
+done:
     rts
+belowFirst:
+    lda         linesBelow
+    cmp         #MAP_AHEAD
+    bcc         aheadBelow
+    lda         linesAbove
+    cmp         #MAP_AHEAD
+    bcs         done
+aheadAbove:
+    inc         linesAbove
+    jmp         decodeAbove
+aheadBelow:
+    inc         linesBelow
+    jmp         decodeBelow
 
 down:
     inc         mapY0
     bne         :+
     inc         mapY1
 :
-    clc
-    lda         mapY0
-    adc         #MAP_LAST_LINE
-    sta         rowY0
-    lda         mapY1
-    adc         #0
-    sta         rowY1
-    jsr         decodeRow
-    jmp         updateMap
+    lda         linesAbove
+    cmp         #MAP_AHEAD
+    bcs         :+
+    inc         linesAbove
+:
+    lda         linesBelow
+    beq         :+
+    dec         linesBelow              ; already decoded
+    jmp         loop
+:
+    jsr         decodeBelow
+    jmp         loop
 
 up:
     lda         mapY0
@@ -461,12 +568,43 @@ up:
     dec         mapY1
 :
     dec         mapY0
+    lda         linesBelow
+    cmp         #MAP_AHEAD
+    bcs         :+
+    inc         linesBelow
+:
+    lda         linesAbove
+    beq         :+
+    dec         linesAbove
+    jmp         loop
+:
+    jsr         decodeAbove
+    jmp         loop
+
+decodeAbove:                            ; line mapY - linesAbove
+    inc         decoded
+    sec
     lda         mapY0
+    sbc         linesAbove
     sta         rowY0
     lda         mapY1
+    sbc         #0
     sta         rowY1
-    jsr         decodeRow
-    jmp         updateMap
+    jmp         decodeRow
+
+decodeBelow:                            ; line mapY + MAP_LAST_LINE + linesBelow
+    inc         decoded
+    clc
+    lda         linesBelow
+    adc         #MAP_LAST_LINE
+    adc         mapY0
+    sta         rowY0
+    lda         mapY1
+    adc         #0
+    sta         rowY1
+    jmp         decodeRow
+
+decoded:        .byte   0
 
 .endproc
 
@@ -600,7 +738,7 @@ store3:
     adc         #4
     sta         ringCol
     bpl         loop                ; 128 columns
-    rts
+    jmp         colorPads
 
     ; last row of one tile, first row of the tile below
 twoTiles:
@@ -650,7 +788,7 @@ storeB2:
     adc         #4
     sta         ringCol
     bpl         loopB
-    rts
+    jmp         colorPads
 
 .endproc
 
@@ -765,6 +903,8 @@ ringPage:                           ; page of ring lines 0,2,4.. (and 1,3,5..)
 
 mapY0:          .byte   0           ; worldY of the decoded view
 mapY1:          .byte   0
+linesAbove:     .byte   0           ; decoded lines outside the view
+linesBelow:     .byte   0
 rowY0:          .byte   0           ; decodeRow's row
 rowY1:          .byte   0
 ringFirst:      .byte   0
@@ -786,68 +926,87 @@ PLAYER_ROW0_1   = $400 + PLAYER_ROW0_0
 PLAYER_ROW1_1   = $400 + PLAYER_ROW1_0
 PLAYER_ROW2_1   = $400 + PLAYER_ROW2_0
 PLAYER_ROW3_1   = $400 + PLAYER_ROW3_0
-PLAYER_COLOR0   = $FF
-PLAYER_COLOR1   = $F5
-PLAYER_COLLISION_COLOR0 = $99
-PLAYER_COLLISION_COLOR1 = $90
 
-REFUEL_COLOR = $22
+; Colors, both digits the same
+SHIP_COLOR      = $22                       ; dark blue
+SHIP_FAST_COLOR = $DD                       ; legs, when too fast to land
+SHIP_HIT_COLOR  = $DD
+NIBBLE_COLOR    = $FF
+SEAT_COLOR      = $55                       ; an empty seat
 
 PADDLE_CENTER   = 3                         ; paddleX, paddleY: 0..6
 
+;   ##    n = Nibble (on the side he steers to), 1 and 2 = the seats: gray
+;   #n        when empty, the family's color when someone's aboard
+;  #12#
+;  ####
+; #    #
+; #    #
+
+.assert SEATS = 2, error, "drawPlayer draws 2 seats"
+
+.macro ShipBody page
+    lda         shipColor
+    sta         PLAYER_ROW1_0+page+1
+    sta         PLAYER_ROW1_0+page+4
+    lda         domeLeft
+    sta         PLAYER_ROW0_0+page+2
+    lda         domeRight
+    sta         PLAYER_ROW0_0+page+3
+    lda         seat1
+    sta         PLAYER_ROW1_0+page+2
+    lda         seat2
+    sta         PLAYER_ROW1_0+page+3
+    lda         legColor
+    sta         PLAYER_ROW2_0+page+0
+    sta         PLAYER_ROW2_0+page+5
+    rts
+.endmacro
+
 .proc drawPlayer
+
+    lda         paddleX                     ; Nibble looks where he steers
+    cmp         #PADDLE_CENTER
+    beq         :+
+    lda         #0
+    rol                                     ; 1 = right
+    sta         nibbleSide
+:
+    lda         shipColor
+    sta         domeLeft
+    sta         domeRight
+    and         #$0f                        ; bottom pixel of the dome
+    ora         #NIBBLE_COLOR & $f0
+    ldx         nibbleSide
+    sta         domeLeft,x
+
+    lda         shipColor                   ; seats: top pixels
+    and         #$f0
+    sta         seat2
+    ldx         aboard
+    lda         seat2
+    ora         seatLeft,x
+    sta         seat1
+    lda         seat2
+    ora         seatRight,x
+    sta         seat2
 
     lda         drawPage
     bne         draw1
-
-    ;   ##
-    ;   ##
-    ;  #--#
-    ;  ####
-    ; #    #
-    ; #    #
-
 draw0:
-    lda         shipColor0
-    sta         PLAYER_ROW0_0+2
-    sta         PLAYER_ROW0_0+3
-    sta         PLAYER_ROW1_0+1
-    sta         PLAYER_ROW1_0+4
-    sta         PLAYER_ROW2_0+0
-    sta         PLAYER_ROW2_0+5
-    lda         shipColor1
-    sta         PLAYER_ROW1_0+2
-    sta         PLAYER_ROW1_0+3
-    lda         gravityVec
-    bne         :+
-    lda         #REFUEL_COLOR
-    sta         PLAYER_ROW3_0+0
-    sta         PLAYER_ROW3_0+1
-    sta         PLAYER_ROW3_0+4
-    sta         PLAYER_ROW3_0+5
-:
-    rts
-
+    ShipBody    0
 draw1:
-    lda         shipColor0
-    sta         PLAYER_ROW0_1+2
-    sta         PLAYER_ROW0_1+3
-    sta         PLAYER_ROW1_1+1
-    sta         PLAYER_ROW1_1+4
-    sta         PLAYER_ROW2_1+0
-    sta         PLAYER_ROW2_1+5
-    lda         shipColor1
-    sta         PLAYER_ROW1_1+2
-    sta         PLAYER_ROW1_1+3
-    lda         gravityVec
-    bne         :+
-    lda         #REFUEL_COLOR
-    sta         PLAYER_ROW3_1+0
-    sta         PLAYER_ROW3_1+1
-    sta         PLAYER_ROW3_1+4
-    sta         PLAYER_ROW3_1+5
-:
-    rts
+    ShipBody    $400
+
+; by how many are aboard
+seatLeft:       .byte   SEAT_COLOR & $0f, PEOPLE_COLOR & $0f, PEOPLE_COLOR & $0f
+seatRight:      .byte   SEAT_COLOR & $0f, SEAT_COLOR & $0f,   PEOPLE_COLOR & $0f
+
+domeLeft:       .byte   0
+domeRight:      .byte   0                   ; must follow domeLeft
+seat1:          .byte   0
+seat2:          .byte   0
+nibbleSide:     .byte   1
 
 .endproc
 
@@ -1078,6 +1237,7 @@ up:
     sty         gravityVec
     ldx         #SOUND_LAND
     jsr         playSound
+    jmp         findPad
 :
     rts
 
@@ -1092,7 +1252,7 @@ FUEL_COLOR_EMPTY        = $00
 FUEL_COLOR_GOOD         = $44
 FUEL_COLOR_WARN         = $DD
 FUEL_COLOR_LOW          = $99
-FUEL_MAX_CONSUMPTION    = 9         ; physics ticks per unit of fuel
+FUEL_MAX_CONSUMPTION    = 13        ; physics ticks per unit of fuel
 
 FUEL_LEVEL_MAX          = 39
 
@@ -1280,6 +1440,7 @@ quitParams:
 .include "inline_print.asm"
 .include "grlib.asm"
 .include "vbl.asm"
+.include "people.asm"
 
 ;-----------------------------------------------------------------------------
 ; Globals
@@ -1299,8 +1460,8 @@ fuelLevel:          .byte   FUEL_LEVEL_MAX
 gravityVec:         .byte   GRAVITY
 thrusting:          .byte   0           ; not 0: engine on (physicsTick)
 
-shipColor0:         .byte   PLAYER_COLOR0
-shipColor1:         .byte   PLAYER_COLOR1
+shipColor:          .byte   SHIP_COLOR
+legColor:           .byte   SHIP_COLOR
 
 ; define for width of screen (40), but only read relevant ones
 fuelColor:      .res    40
