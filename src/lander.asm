@@ -33,7 +33,8 @@ MAX_SPEED               = 110       ; up (it coasts on: slower = less overshoot)
 MAX_SIDE                = 100       ; left and right
 MAX_FALL                = 240
 STRAND_TICKS            = 150       ; physics ticks without fuel (5 s)
-BG_COLOR                = $77   ; for collision detection
+BG_COLOR                = $77   ; open space (both digits)
+DOT_COLOR               = $55   ; background dots: open space too (addDots)
 
 COLLISION_MASK              =    %11111
 COLLISION_TOP               =    %00001
@@ -75,6 +76,7 @@ COLLISION_BOTTOM_MID_MASK   = %11110111
     jsr         playSound
 
     jsr         initTilePairs
+    jsr         initOpenSpace
     jsr         startGame
 
     ;----------------------------------
@@ -408,6 +410,7 @@ MAP_PIXELS          = MAP_HEIGHT*4
 MAP_LINES           = MAP_SCREEN_BOTTOM-MAP_SCREEN_TOP      ; screen bytes high
 MAP_LAST_LINE       = MAP_LINES*2-2                         ; from the view's top
 
+openSpace           := $5A00            ; 0 = open for each screen byte, see initOpenSpace
 tilePairs           := $5B00            ; 5 pages, see initTilePairs
 tilePair0           := tilePairs+$000   ; tile rows 0,1
 tilePair1           := tilePairs+$100   ; tile rows 1,2
@@ -738,6 +741,7 @@ store3:
     adc         #4
     sta         ringCol
     bpl         loop                ; 128 columns
+    jsr         addDots
     jmp         colorPads
 
     ; last row of one tile, first row of the tile below
@@ -790,6 +794,98 @@ storeB2:
     bpl         loopB
     jmp         colorPads
 
+.endproc
+
+;-----------------------------------------------------------------------------
+; addDots
+;   Called by decodeRow: gray dots on open space in the ring line just
+;   decoded, so you can see which way you're moving. One every 32 columns on
+;   every 4th map row, at a different place on each (dotColumn): there are
+;   always about 9 in an open view. They scroll with the cave, cost nothing
+;   to draw, and the ship flies over them (openSpace)
+;
+;   Dots are on map rows 1, 5, 9...: decodeRow's quicker lines
+;-----------------------------------------------------------------------------
+.proc addDots
+    lda         rowY0
+    and         #%11
+    beq         bottom                  ; the line is map rows y, y+1
+    cmp         #1
+    beq         top
+    rts
+top:
+    lda         #$0f
+    bne         :+                      ; always
+bottom:
+    lda         #$f0
+:
+    sta         mask
+    lda         rowY0
+    lsr
+    lsr
+    and         #%1111
+    tax
+    ldy         dotColumn,x
+    lda         rowY0                   ; the ring line
+    and         #63
+    lsr
+    ora         #>mapRing
+    sta         screenPtr1
+    lda         #0
+    ror
+    sta         screenPtr0
+loop:
+    lda         (screenPtr0),y
+    eor         #BG_COLOR
+    and         mask
+    bne         :+                      ; not open
+    lda         #BG_COLOR ^ DOT_COLOR
+    and         mask
+    eor         (screenPtr0),y
+    sta         (screenPtr0),y
+:
+    tya
+    clc
+    adc         #32
+    tay
+    bpl         loop
+    rts
+
+dotColumn:      .byte   5, 20, 30, 11, 25, 2, 16, 28, 8, 22, 0, 14, 31, 18, 6, 26
+mask:           .byte   0
+.endproc
+
+;-----------------------------------------------------------------------------
+; initOpenSpace
+;   openSpace,x = 0 if both pixels of screen byte x are background or dots,
+;   for collisions
+;-----------------------------------------------------------------------------
+.proc initOpenSpace
+    ldx         #0
+loop:
+    txa
+    and         #$0f
+    cmp         #BG_COLOR & $0f
+    beq         topOpen
+    cmp         #DOT_COLOR & $0f
+    bne         solid
+topOpen:
+    txa
+    and         #$f0
+    cmp         #BG_COLOR & $f0
+    beq         open
+    cmp         #DOT_COLOR & $f0
+    beq         open
+solid:
+    lda         #1
+    bne         store                   ; always
+open:
+    lda         #0
+store:
+    sta         openSpace,x
+    inx
+    bne         loop
+    rts
 .endproc
 
 ;-----------------------------------------------------------------------------
@@ -1022,12 +1118,12 @@ FLAME_ROW_TOP   = $728 + PLAYER_XOFFSET     ; 14 (28)
 FLAME_ROW0      = PLAYER_ROW2_0             ; 17 (34)
 FLAME_ROW1      = PLAYER_ROW3_0             ; 18 (36)
 
-.macro FlameByte addr                       ; Y = colors; X kept
+.macro FlameByte addr                       ; flameColor = colors; X kept
 .local skip
-    lda         addr,x
-    cmp         #BG_COLOR
+    ldy         addr,x
+    lda         openSpace,y
     bne         skip
-    tya
+    lda         flameColor
     sta         addr,x
 skip:
 .endmacro
@@ -1037,14 +1133,16 @@ skip:
     lda         paddleY
     cmp         #PADDLE_CENTER+2            ; pushing down?
     bcc         below
-    ldy         flameTop,x
+    lda         flameTop,x
+    sta         flameColor
     ldx         #2
     FlameByte   FLAME_ROW_TOP+page
     inx
     FlameByte   FLAME_ROW_TOP+page
     rts
 below:
-    ldy         flameBase,x
+    lda         flameBase,x
+    sta         flameColor
     lda         flameTip,x
     pha
     ldx         #2
@@ -1052,7 +1150,7 @@ below:
     inx
     FlameByte   FLAME_ROW0+page
     pla
-    tay
+    sta         flameColor
     ldx         paddleX
     lda         flameLean,x
     tax
@@ -1086,6 +1184,7 @@ draw1:
 flameBase:      .byte       $9D, $DD, $9D, $DD
 flameTip:       .byte       $77, $79, $99, $79
 flameTop:       .byte       $D7, $D9, $97, $D9
+flameColor:     .byte       0
 flameLean:      .byte       3, 3, 2, 2, 2, 1, 1     ; tip's left column
 
 .endproc
@@ -1098,33 +1197,39 @@ flameLean:      .byte       3, 3, 2, 2, 2, 1, 1     ; tip's left column
 .proc detectCollision
 
     lda         #0              ; result
-    ldy         #BG_COLOR
-    ldx         drawPage
-    bne         collision1
+    ldy         drawPage
+    beq         collision0
+    jmp         collision1
 
 collision0:
-    cpy         PLAYER_ROW0_0+2
+    ldx         PLAYER_ROW0_0+2
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_TOP
 :
-    cpy         PLAYER_ROW0_0+3
+    ldx         PLAYER_ROW0_0+3
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_TOP
 :
-    cpy         PLAYER_ROW1_0+1
+    ldx         PLAYER_ROW1_0+1
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_LEFT
 :
     ; skipping middle of ship
-    cpy         PLAYER_ROW1_0+4
+    ldx         PLAYER_ROW1_0+4
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_RIGHT
 :
-    cpy         PLAYER_ROW2_0+0
+    ldx         PLAYER_ROW2_0+0
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_BOTTOM_LEFT
 :
-    cpy         PLAYER_ROW2_0+5
+    ldx         PLAYER_ROW2_0+5
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_BOTTOM_RIGHT
 :
@@ -1132,47 +1237,57 @@ collision0:
     ; This is done by ORing +2 and the ANDing +3 if not set.
     ; This could result in BOTTOM being set without right/left or mid, which can
     ; still be interpreted as bottom middle
-    cpy         PLAYER_ROW2_0+2
+    ldx         PLAYER_ROW2_0+2
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_BOTTOM_MID
 :
-    cpy         PLAYER_ROW2_0+3
+    ldx         PLAYER_ROW2_0+3
+    ldy         openSpace,x
     bne         :+
     and         #COLLISION_BOTTOM_MID_MASK
 :
     rts
 
 collision1:
-    cpy         PLAYER_ROW0_1+2
+    ldx         PLAYER_ROW0_1+2
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_TOP
 :
-    cpy         PLAYER_ROW0_1+3
+    ldx         PLAYER_ROW0_1+3
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_TOP
 :
-    cpy         PLAYER_ROW1_1+1
+    ldx         PLAYER_ROW1_1+1
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_LEFT
 :
     ; skipping middle of ship
-    cpy         PLAYER_ROW1_1+4
+    ldx         PLAYER_ROW1_1+4
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_RIGHT
 :
-    cpy         PLAYER_ROW2_1+0
+    ldx         PLAYER_ROW2_1+0
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_BOTTOM_LEFT
 :
-    cpy         PLAYER_ROW2_1+5
+    ldx         PLAYER_ROW2_1+5
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_BOTTOM_RIGHT
 :
-    cpy         PLAYER_ROW2_1+2
+    ldx         PLAYER_ROW2_1+2
+    ldy         openSpace,x
     beq         :+
     ora         #COLLISION_BOTTOM_MID
 :
-    cpy         PLAYER_ROW2_1+3
+    ldx         PLAYER_ROW2_1+3
+    ldy         openSpace,x
     bne         :+
     and         #COLLISION_BOTTOM_MID_MASK
 :
@@ -1511,4 +1626,4 @@ pairColor:          .byte   $77, $71, $17, $11
 
 .assert MAP_WIDTH = 32, error, "The map must be 32 tiles wide"
 .assert MAP_HEIGHT .mod 8 = 0, error, "The map height must be a multiple of 8 tiles"
-.assert * <= tilePairs, error, "Code and map run into tilePairs"
+.assert * <= openSpace, error, "Code and map run into openSpace"
