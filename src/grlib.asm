@@ -122,11 +122,23 @@ clear0:
 ;       swaps the current displaying page
 ;       set drawPage
 ;       copies the newly displaying page to other page for updating
+;       reads paddles
 ;-----------------------------------------------------------------------------
 .proc screenFlip
 
+PADDLE_TAP_1        =   14
+PADDLE_TAP_2        =   28
+PADDLE_FINAL        =   120
+
+    ; Start joystick read
+    ldx         #0
+    stx         paddleX
+    stx         paddleY
+    sta         GCRESET
+
     ; Switch page
-    ldx         #120-1
+    lda         #PADDLE_TAP_1
+    sta         compare
     lda         PAGE2           ; bit 7 = page2 displayed
     bmi         switchTo1
 
@@ -136,9 +148,9 @@ clear0:
     sta         drawPage
 
     ; copy page 2 to page 1
-:
-    lda         $800,x
-    sta         $400,x
+:                               ; loop = 9*8 + 9 = 81 cycles
+    lda         $800,x          ; 4 cycles
+    sta         $400,x          ; 5 cycles
     lda         $880,x
     sta         $480,x
     lda         $900,x
@@ -153,8 +165,11 @@ clear0:
     sta         $700,x
     lda         $B80,x
     sta         $780,x
-    dex
-    bpl         :-
+    inx                         ; 2 cycles
+    cpx         compare         ; 4 cycles
+    bne         :-              ; 3 cycles (taken, not across pages)
+    jsr         update
+    bne         :-
     rts
 
 switchTo1:
@@ -180,9 +195,44 @@ switchTo1:
     sta         $B00,x
     lda         $780,x
     sta         $B80,x
-    dex
-    bpl         :-
+    inx                         ; 2 cycles
+    cpx         compare         ; 4 cycles
+    bne         :-              ; 3 cycles (taken, not across pages)
+    jsr         update
+    bne         :-
     rts
+
+update:
+    ; check if done
+    cpx         #PADDLE_FINAL
+    bne         :+
+    lda         #0
+    rts
+:
+
+    ; update joystick (two times)
+    lda         GC0
+    bpl         :+
+    inc         paddleX
+:
+    lda         GC1
+    bpl         :+
+    inc         paddleY
+:
+
+    ; tap1 -> tap2
+    cpx         #PADDLE_TAP_1
+    bne         :+
+    lda         #PADDLE_TAP_2
+    sta         compare
+    rts
+:
+    ; tap2 -> screen_right
+    lda         #PADDLE_FINAL
+    sta         compare
+    rts
+
+compare:        .byte   0
 
 .endproc
 
@@ -588,6 +638,96 @@ loopX:
 .endProc
 
 ;-----------------------------------------------------------------------------
+; Draw Image (2B)
+;
+;   Draw a compress image where each pixel used 2 bits to index a color
+;
+;   tileX, tileY and tilePtr must be set before calling
+;
+;       tileX - pixel horizontal offet [0..40-width]
+;       tileY - byte veritcal offset (pixel * 2) [0..24-height]
+;
+;   Image format (bytes):
+;   0           - width: number pixels wide (must be multiple of 2)
+;   1           - heigh: number of pixels high (must be multiple of 2)
+;   2..N        - width*height bytes of data
+;
+;   Max size: width/2*height/2+2 <= 256
+;       This is just under 32x32 pixels, so a large portion of the screen
+;
+;   For example, 20x20 pixels: 20/2*20/2+2 = 102 bytes
+;-----------------------------------------------------------------------------
+
+.proc drawImage2B
+
+    ldy         #0
+    lda         (tilePtr0),y
+    sta         lastCol
+    ldy         #1
+    lda         (tilePtr0),y
+    clc
+    adc         tileY
+    sta         lastRow
+
+    lda         #2
+    sta         dataIndex
+
+    ; set screen pointer
+    lda         tileY
+    sta         tempZP          ; copy tileY
+
+colLoop:
+    jsr         setScreenPtr    ; set screenPtr
+
+    lda         #0
+    sta         screenOffset
+rowLoop:
+    ldy         dataIndex
+    lda         (tilePtr0),y
+    sta         pixelData
+
+    ldy         screenOffset
+
+    ; draw 2 bytes (4 pixels)
+    jsr         drawByte
+    jsr         drawByte
+
+    inc         dataIndex
+    inc         screenOffset
+    inc         screenOffset
+    lda         screenOffset
+    cmp         lastCol
+    bne         rowLoop
+
+    inc         tempZP
+    lda         tempZP
+    cmp         lastRow
+    bne         colLoop
+    rts
+
+drawByte:
+    lda         pixelData
+    and         #$f
+    tax
+    lda         color2B,x
+    sta         (screenPtr0),y
+    lsr         pixelData
+    lsr         pixelData
+    lsr         pixelData
+    lsr         pixelData
+    iny
+    rts
+
+lastCol:        .byte       0
+lastRow:        .byte       0
+width:          .byte       0
+pixelData:      .byte       0
+screenOffset:   .byte       0
+dataIndex:      .byte       0
+
+.endProc
+
+;-----------------------------------------------------------------------------
 ; shiftBox - shift pixels in a box to the left
 ;   Parameters:
 ;       boxLeft      - first column to be updated
@@ -743,3 +883,14 @@ linePage:
     .byte   >$0750      ; 22
     .byte   >$07D0      ; 23
 
+
+COLOR_2B_0 = 0      ; black
+COLOR_2B_1 = 5      ; gray
+COLOR_2B_2 = 9      ; orange
+COLOR_2B_3 = 15     ; white
+
+color2B:
+    .byte   COLOR_2B_0*16+COLOR_2B_0,COLOR_2B_0*16+COLOR_2B_1,COLOR_2B_0*16+COLOR_2B_2,COLOR_2B_0*16+COLOR_2B_3
+    .byte   COLOR_2B_1*16+COLOR_2B_0,COLOR_2B_1*16+COLOR_2B_1,COLOR_2B_1*16+COLOR_2B_2,COLOR_2B_1*16+COLOR_2B_3
+    .byte   COLOR_2B_2*16+COLOR_2B_0,COLOR_2B_2*16+COLOR_2B_1,COLOR_2B_2*16+COLOR_2B_2,COLOR_2B_2*16+COLOR_2B_3
+    .byte   COLOR_2B_3*16+COLOR_2B_0,COLOR_2B_3*16+COLOR_2B_1,COLOR_2B_3*16+COLOR_2B_2,COLOR_2B_3*16+COLOR_2B_3

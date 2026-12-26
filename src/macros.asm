@@ -4,6 +4,46 @@
 ; Macros
 ;-----------------------------------------------------------------------------
 
+; 16-bit data
+;-----------------------------------------------------------------------------
+
+.macro  Set16 dst,src
+    lda     src
+    sta     dst
+    lda     src+1
+    sta     dst+1
+.endmacro
+
+.macro  SetImm16 mem,val
+    lda     #<val
+    sta     mem
+    lda     #>val
+    sta     mem+1
+.endmacro
+
+.macro  AddImm16 mem,val
+    lda     mem
+    clc
+    adc     #<val
+    sta     mem
+    lda     mem+1
+    adc     #>val
+    sta     mem+1
+.endmacro
+
+.macro  Add8to16 mem,val
+    lda     mem
+    clc
+    adc     val
+    sta     mem
+    lda     mem+1
+    adc     #0
+    sta     mem+1
+.endmacro
+
+; Strings
+;-----------------------------------------------------------------------------
+
 ; Add 0 to the end of a string
 .macro  String s
     .byte   s

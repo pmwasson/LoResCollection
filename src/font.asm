@@ -65,7 +65,8 @@ loop:
 
     brk
 
-message:        .byte   1,"NO ",3,"YES ",1," ",0
+;message:        .byte   1,"NO ",3,"YES ",1," ",0
+message:        .byte   "CHOOSE YOUR UPGRADE```````",0
 
 .endproc
 
@@ -428,7 +429,7 @@ fontIndex:
     .byte       font_closeb - font      ; 93  5D  ]
     .byte       font_caret - font       ; 94  5E  ^
     .byte       font_underline - font   ; 95  5F  _
-    .byte       font_QM - font          ; 96  60  `
+    .byte       font_big_space - font   ; 96  60  `
     .byte       font_A  - font          ; 97  61  a
     .byte       font_B  - font          ; 98  62  b
     .byte       font_C  - font          ; 99  63  c
@@ -464,6 +465,10 @@ fontIndex:
 .align 256
 font:
 
+font_big_space: .byte       %00000000
+                .byte       %00000000
+                .byte       %00000000
+                .byte       %00000000
 font_space:     .byte       %10000000
 
 font_EX:        .byte       %11011110

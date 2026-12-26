@@ -21,7 +21,7 @@ tileShiftInit           :=  tempZP
 tileShiftRemainder      :=  temp2ZP
 
 START_PLAYER_X          =  7
-START_PLAYER_Y          =  $C9
+START_PLAYER_Y          =  $00C9
 MAP_SCREEN_LEFT         =  2
 MAP_SCREEN_RIGHT        =  36
 MAP_SCREEN_TOP          =  4        ; Must be /2
@@ -76,8 +76,10 @@ COLLISION_BOTTOM_MID_MASK   = %11110111
     sta         posY
     lda         #START_PLAYER_X
     sta         worldX
-    lda         #START_PLAYER_Y
-    sta         worldY
+    lda         #<START_PLAYER_Y
+    sta         worldY0
+    lda         #>START_PLAYER_Y
+    sta         worldY1
 
     ;----------------------------------
     ; Main Loop
@@ -124,8 +126,10 @@ doneGravity:
     adc         posY
     sta         posY
     lda         vecY1
-    adc         worldY
-    sta         worldY
+    adc         worldY0
+    sta         worldY0
+    lda         vecY1
+    sta         worldY1
 
     ; update player X
     clc
@@ -280,7 +284,7 @@ thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    0,  0,  0,  0
     lsr                     ; / 4
     sta         mapCol
 
-    lda         worldY
+    lda         worldY0
     lsr
     lsr                     ; / 4
     sta         mapRow
@@ -307,7 +311,7 @@ thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    0,  0,  0,  0
     and         #%11
     sta         mapOffsetX
 
-    lda         worldY
+    lda         worldY0
     and         #%11
     sta         mapOffsetY
     tax
@@ -532,6 +536,7 @@ draw1:
     sta         PLAYER_ROW3_1+1
     sta         PLAYER_ROW3_1+4
     sta         PLAYER_ROW3_1+5
+:
     rts
 
 .endproc
@@ -653,7 +658,7 @@ collision1:
     ror
     bcc         :+
     ; Move down
-    inc         worldY
+    inc         worldY0
     sty         posY
 :
     ror
@@ -671,7 +676,7 @@ collision1:
     ror
     bcc         :+
     ; Move up
-    dec         worldY
+    dec         worldY0
     sty         posY
 :
     ror
@@ -875,7 +880,8 @@ quitParams:
 ;-----------------------------------------------------------------------------
 time0:              .byte   0
 worldX:             .byte   0
-worldY:             .byte   0
+worldY0:            .byte   0
+worldY1:            .byte   0
 mapPaddleX:         .byte   0
 posX:               .byte   0   ; sub pixel
 posY:               .byte   0   ; sub pixel

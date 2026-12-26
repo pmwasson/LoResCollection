@@ -14,6 +14,8 @@
 
 BORDER_COLOR0       = $15
 BORDER_COLOR1       = $51
+UPGRADE_COLOR0      = $26
+UPGRADE_COLOR1      = $62
 BG_COLOR            = $77
 
 SCREEN_TOP          = 4
@@ -45,6 +47,8 @@ DIRECTION_UP        = JOYSTICK_Y_UP*4  + JOYSTICK_X_MID
     sta         MIXCLR      ; full screen
     bit         HISCR       ; Display page2 so switch to page1
 
+    jsr         upgradeScreen
+
     lda         #BORDER_COLOR0
     sta         bg0
     lda         #BORDER_COLOR1
@@ -55,6 +59,7 @@ DIRECTION_UP        = JOYSTICK_Y_UP*4  + JOYSTICK_X_MID
     lda         #4
     sta         drawPage
     jsr         clearScreen
+
 
     ldx         #SOUND_WAKEUP
     jsr         playSound
@@ -215,6 +220,92 @@ shapeY:     .byte   0
 
 .endproc
 
+;-----------------------------------------------------------------------------
+; Upgrade Screen
+;-----------------------------------------------------------------------------
+
+.proc upgradeScreen
+
+    lda         #UPGRADE_COLOR0
+    sta         bg0
+    lda         #UPGRADE_COLOR1
+    sta         bg1
+    lda         #0
+    sta         drawPage
+    jsr         clearScreen
+    lda         #4
+    sta         drawPage
+    jsr         clearScreen
+
+    lda         #0
+    sta         drawPage
+
+    SetImm16    tilePtr0,POWER_UP_IMAGE_0
+    lda         #2
+    sta         tileX
+    lda         #4
+    sta         tileY
+    jsr         drawImage2B
+
+    SetImm16    tilePtr0,POWER_UP_IMAGE_2
+    lda         #22
+    sta         tileX
+    lda         #4
+    sta         tileY
+    jsr         drawImage2B
+
+    lda         #2
+    sta         boxLeft
+    lda         #37
+    sta         boxRight
+    lda         #18
+    sta         boxTop
+    lda         #22
+    sta         boxBottom
+
+repeat:
+    lda         paddleX
+    bne         :+
+    SetImm16    stringPtr0,message0
+    jmp         loop
+:
+    cmp         #1
+    bne         :+
+    SetImm16    stringPtr0,message1
+    jmp         loop
+:
+    SetImm16    stringPtr0,message2
+loop:
+    lda         KBD
+    bmi         done
+
+    ldy         #10
+:
+    jsr         wait
+    dey
+    bne         :-
+
+    lda         paddleX
+    sta         lastX
+    jsr         screenFlip
+    lda         paddleX
+    cmp         lastX
+    bne         repeat
+
+    jsr         bannerRotateLeft
+    bne         loop
+    jmp         repeat
+
+done:
+    sta         KBDSTRB
+    rts
+
+lastX:          .byte   0
+message0:       .byte   "SHOTS BOUNCE OFF WALLS`````",0
+message1:       .byte   "CHOOSE YOUR UPGRADE```````",0
+message2:       .byte   "BOMBS (LEVEL 1)`````",0
+
+.endproc
 
 ;-----------------------------------------------------------------------------
 ; Clear Screen
@@ -762,3 +853,17 @@ colorOr1:
 .include "inline_print.asm"
 .include "grlib.asm"
 .include "sound.asm"
+.include "font.asm"
+
+;-----------------------------------------------------------------------------
+; Images
+;-----------------------------------------------------------------------------
+POWER_UP_IMAGE_SIZE = 66
+POWER_UP_IMAGE_0    = powerUpImages+POWER_UP_IMAGE_SIZE*0
+POWER_UP_IMAGE_1    = powerUpImages+POWER_UP_IMAGE_SIZE*1
+POWER_UP_IMAGE_2    = powerUpImages+POWER_UP_IMAGE_SIZE*2
+POWER_UP_IMAGE_3    = powerUpImages+POWER_UP_IMAGE_SIZE*3
+
+powerUpImages:
+
+.include "..\build\power-ups.asm"
