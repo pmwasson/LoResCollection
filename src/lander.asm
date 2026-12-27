@@ -121,6 +121,7 @@ move:
     sta         posX
     lda         vecX1
     adc         worldX
+    and         #MAP_COLUMNS-1          ; 0..127: the cave wraps around
     sta         worldX
 
     ; flown out of the top? On to the next cave
@@ -548,6 +549,7 @@ thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    $ff,    0,  0
 ; costs nothing. Line y is at mapRing + (y mod 64) * 128.
 ;-----------------------------------------------------------------------------
 
+MAP_COLUMNS         = MAP_WIDTH*4                           ; 128
 MAP_LINES           = MAP_SCREEN_BOTTOM-MAP_SCREEN_TOP      ; screen bytes high
 MAP_LAST_LINE       = MAP_LINES*2-2                         ; from the view's top
 
@@ -796,6 +798,7 @@ decoded:        .byte   0
 ;-----------------------------------------------------------------------------
 ; decodeRow
 ;   Decode map pixel rows rowY and rowY+1 into their line in the ring
+;   The sides wrap around: fly off one and you come in at the other.
 ;   Above the map its first tile row repeats, below it the last one: shafts
 ;   that reach the edge go on
 ;   ~2,200 cycles, ~3,700 if the rows are in different tiles
@@ -1521,13 +1524,17 @@ down:
     ror
     bcc         :+
     ; Move right
-    inc         worldX
+    ldx         worldX
+    inx
+    jsr         setWorldX
     sty         posX
 :
     ror
     bcc         :+
     ; Move left
-    dec         worldX
+    ldx         worldX
+    dex
+    jsr         setWorldX
     sty         posX
 :
     ror
@@ -1548,6 +1555,14 @@ up:
     jsr         playSound
     jmp         findPad
 :
+    rts
+
+setWorldX:                              ; X, wrapped. Keeps A and carry
+    pha
+    txa
+    and         #MAP_COLUMNS-1
+    sta         worldX
+    pla
     rts
 
 .endproc
@@ -1755,7 +1770,7 @@ quitParams:
 ; Globals
 ;-----------------------------------------------------------------------------
 time0:              .byte   0
-worldX:             .byte   0   ; view's left column (signed)
+worldX:             .byte   0   ; view's left column, 0..127
 worldY0:            .byte   0   ; view's top row (signed 16-bit)
 worldY1:            .byte   0
 posX:               .byte   0   ; sub pixel

@@ -20,6 +20,9 @@ MIN_EXIT   = 8              # the ship and a little room
 MAX_PADS   = 4
 PEOPLE     = 5
 
+# The sides of the cave wrap around: a gap in both side walls is a tunnel. Pads
+# and the barriers can't cross the edge, but floors can.
+#
 # A level is unpacked to LEVEL_DATA: 3 pages of tables, then the map
 LEVEL_DATA = 0x8000
 LEVEL_END  = 0xBF00
@@ -69,12 +72,12 @@ def readMarks(im):
                 if not isRock(x,y+1):
                     sys.exit(f"person at {x},{y} isn't standing on anything")
                 walk = lambda px: isRock(px,y+1) and not isRock(px,y)
-                x0 = x1 = x
-                while x0 > 0 and walk(x0-1):
+                x0 = x1 = x             # (x1-x0: at most once around)
+                while x1-x0 < w-1 and walk(x0-1):
                     x0 -= 1
-                while x1 < w-1 and walk(x1+1):
+                while x1-x0 < w-1 and walk(x1+1):
                     x1 += 1
-                people.append((x,y,x0,x1))
+                people.append((x,y,x0%w,x1%w))
             x += 1
     for a in pads:
         for b in pads:

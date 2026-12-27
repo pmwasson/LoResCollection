@@ -147,6 +147,7 @@ loop:
     lda         worldX
     clc
     adc         #SHIP_VIEW_X+1          ; (one foot may be 1 pixel off)
+    and         #MAP_COLUMNS-1
     cmp         floorX0,x
     bcc         next
     adc         #4-1                    ; (carry set)
@@ -186,6 +187,9 @@ found:
     sbc         #SHIP_VIEW_X            ; (carry set)
     sta         worldX
 :
+    lda         worldX
+    and         #MAP_COLUMNS-1
+    sta         worldX
     sec
     lda         floorY0,x
     sbc         #SHIP_FEET+1
@@ -269,6 +273,7 @@ no:
     clc
     lda         worldX
     adc         #SHIP_VIEW_X
+    and         #MAP_COLUMNS-1
     sta         shipX
 
     dec         walkTimer
@@ -314,39 +319,71 @@ arrived:
     ldx         saveX
     jmp         next
 
+skip:
+    jmp         next
+
 waiting:
     lda         gravityVec              ; ship landed?
-    bne         next
+    bne         skip
     lda         aboard
     cmp         #SEATS
-    bcs         next
+    bcs         skip
     sec                                 ; same floor (1 pixel off is fine)?
     lda         persY0,x
     sbc         worldY0
     tay
     lda         persY1,x
     sbc         worldY1
-    bne         next
+    bne         skip
     cpy         #SHIP_FEET-1
-    bcc         next
+    bcc         skip
     cpy         #SHIP_FEET+2
-    bcs         next
+    bcs         skip
 
+    sec                                 ; under the ship?
     lda         persX,x
-    cmp         shipX
-    bcs         :+
-    cmp         persMax,x               ; to the right, if there's floor
-    bcs         next
-    inc         persX,x
-    bne         next                    ; always
-:
-    sbc         shipX                   ; (carry set)
+    sbc         shipX
+    and         #MAP_COLUMNS-1
     cmp         #6
     bcc         board
+    tay
+    ; Which way? Their floor may cross the cave's edge (persMin > persMax), so
+    ; compare columns from its left end
+    lda         persMax,x
+    jsr         fromMin
+    sta         floorEnd
+    lda         persX,x
+    jsr         fromMin
+    sta         persOffset
+    lda         shipX
+    jsr         fromMin
+    cmp         floorEnd
+    beq         onFloor
+    bcs         shortWay
+onFloor:
+    cmp         persOffset
+    bcs         goRight
+    bcc         goLeft                  ; always
+shortWay:                               ; the ship isn't on it (or 1 foot is)
+    cpy         #MAP_COLUMNS/2
+    bcc         goLeft
+goRight:
+    lda         persX,x
+    cmp         persMax,x               ; if there's floor
+    beq         next
+    clc
+    adc         #1
+    and         #MAP_COLUMNS-1
+    sta         persX,x
+    jmp         next
+goLeft:
     lda         persX,x
     cmp         persMin,x
     beq         next
-    dec         persX,x
+    sec
+    sbc         #1
+    and         #MAP_COLUMNS-1
+    sta         persX,x
     jmp         next
 board:
     lda         #PERSON_ABOARD
@@ -391,6 +428,15 @@ unload:
     sta         persX,x
 done:
     rts
+
+fromMin:                                ; A = columns right of persMin
+    sec
+    sbc         persMin,x
+    and         #MAP_COLUMNS-1
+    rts
+
+floorEnd:       .byte   0
+persOffset:     .byte   0
 
 .endproc
 
@@ -451,6 +497,7 @@ column:
     sec
     lda         persX,x
     sbc         worldX
+    and         #MAP_COLUMNS-1
     cmp         #VIEW_WIDTH
     bcs         next
     adc         #MAP_SCREEN_LEFT
@@ -496,6 +543,7 @@ loop:
     sbc         #2
     sec
     sbc         worldX
+    and         #MAP_COLUMNS-1
     cmp         #VIEW_WIDTH-2
     bcs         next
     adc         #MAP_SCREEN_LEFT        ; (carry clear)
@@ -655,8 +703,10 @@ none:
     sec
     lda         persX,x
     sbc         across
-    bpl         :+
-    eor         #$ff
+    and         #MAP_COLUMNS-1          ; the short way around
+    cmp         #MAP_COLUMNS/2
+    bcc         :+
+    eor         #MAP_COLUMNS-1
     clc
     adc         #1
     ldy         #1
@@ -698,6 +748,7 @@ rowsVisible:
     sec
     lda         persX,x
     sbc         worldX
+    and         #MAP_COLUMNS-1
     cmp         #VIEW_WIDTH
     bcs         distance
     jmp         none                    ; on screen: no blip
@@ -996,6 +1047,7 @@ MINI_LEFT           = 37
     clc
     lda         worldX
     adc         #SHIP_VIEW_X+3
+    and         #MAP_COLUMNS-1
     jsr         columnFor
     cmp         miniShipCol
     beq         :+
