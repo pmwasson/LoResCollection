@@ -307,6 +307,7 @@ SOUND_OFF       = soundOff    - soundTable
 SOUND_PING      = soundPing   - soundTable
 SOUND_ENGINE    = soundEngine - soundTable
 SOUND_BUMP      = soundBump   - soundTable
+SOUND_BARRIER   = soundBarrier - soundTable
 SOUND_REFUEL    = soundRefuel - soundTable
 SOUND_LAND      = soundLand   - soundTable
 SOUND_CHARM     = soundCharm  - soundTable
@@ -322,6 +323,7 @@ soundOff:       .byte   0
 soundPing:      .byte   SOFT+2,180,0,  0
 soundEngine:    .byte   NOISE+4,60,4,  0
 soundBump:      .byte   3,120,20,  0
+soundBarrier:   .byte   3,50,15,  6,95,10,  0
 soundRefuel:    .byte   3,180,0,  0                 ; (pitch: see increaseFuel)
 soundLand:      .byte   NOISE+3,90,20,  4,150,12,  0
 soundCharm:     .byte   5,95,0,  5,75,0,  5,63,0,  12,46,0,  0

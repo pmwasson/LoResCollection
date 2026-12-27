@@ -75,7 +75,6 @@ COLLISION_BOTTOM_MID_MASK   = %11110111
     ldx         #SOUND_WAKEUP
     jsr         playSound
 
-    jsr         initTilePairs
     jsr         initOpenSpace
     jsr         startGame
 
@@ -124,6 +123,15 @@ move:
     adc         worldX
     sta         worldX
 
+    ; flown out of the top? On to the next cave
+    lda         worldY1
+    bpl         :+
+    lda         worldY0
+    cmp         #256-SHIP_FEET          ; its feet are above the map
+    bcs         :+
+    jsr         nextLevel
+:
+
     ; Draw screen
     ;---------------
 drawScreen:
@@ -161,6 +169,17 @@ drawScreen:
     jsr         startCrash
     jmp         noCollision
 bump:
+    jsr         atExit                      ; the closed exit is springy
+    bcc         :+
+    jsr         resolveCollision
+    lda         #BARRIER_BOUNCE
+    sta         vecY0
+    lda         #0
+    sta         vecY1
+    ldx         #SOUND_BARRIER
+    jsr         playSound
+    jmp         noCollision
+:
     ldx         #SOUND_BUMP
     jsr         playSound
     jsr         resolveCollision
@@ -199,14 +218,8 @@ getKey:
     bne         :+
     jmp         monitor
 :
-    cmp         #KEY_RETURN         ; back to the checkpoint, or a new game
-    bne         :+                  ;   when everyone is safe
-    lda         safeCount
-    cmp         #PEOPLE
-    bne         giveUp
-    jsr         startGame
-    jmp         loop
-giveUp:
+    cmp         #KEY_RETURN         ; give up: back to the checkpoint
+    bne         :+
     jsr         losePeople
     jsr         placeOnPad
 :
@@ -215,13 +228,144 @@ giveUp:
 .endproc
 
 ;-----------------------------------------------------------------------------
-; Start game: everyone waiting, the ship on the first pad (the lowest)
+; Start game, or the next cave (after the last one: the first again)
+;   Everyone waiting, the ship flying up out of the pit. A cave without a pit
+;   (the first) starts on the lowest pad
 ;-----------------------------------------------------------------------------
+.proc nextLevel
+    ldx         #SOUND_WAKEUP
+    jsr         playSoundOverride
+    ldx         level
+    inx
+    cpx         #LEVEL_COUNT
+    bcc         startLevel
+.endproc                                ; fall through
+
 .proc startGame
+    ldx         #0
+.endproc                                ; fall through
+
+.proc startLevel                        ; X = level
+    stx         level
+    jsr         loadLevel
+    lda         levelRock,x             ; colors
+    sta         pairColor+3             ; both pixels rock
+    eor         #BG_COLOR
+    and         #$0f
+    eor         #BG_COLOR
+    sta         pairColor+1             ; top rock
+    lda         pairColor+3
+    eor         #BG_COLOR
+    and         #$f0
+    eor         #BG_COLOR
+    sta         pairColor+2             ; bottom rock
+    lda         levelFamily,x
+    sta         familyColor
+    and         #$0f
+    sta         familyTop
+    sta         seatLeft+1
+    sta         seatLeft+2
+    sta         seatRight+2
+    jsr         initTilePairs
     jsr         startPeople
     lda         #0
+    sta         refreshExit
+    ldx         floorY1+FLOOR_PIT
+    cpx         #NO_FLOOR
+    beq         :+
+    lda         #$ff                    ; there's a pit
+:
     sta         lastPad
     jmp         placeOnPad
+.endproc
+
+; Colors of each cave, both digits the same. Not 5 or 7 for rock (openSpace)
+levelRock:      .byte   $11, $88        ; magenta, brown
+levelFamily:    .byte   $99, $BB        ; orange, pink
+.assert * - levelFamily >= LEVEL_COUNT, error, "Colors needed for each level"
+
+;-----------------------------------------------------------------------------
+; loadLevel
+;   Unpack level X to levelData (tiles, tables and map). Keeps X
+;   LZ: see pack in genMap.py. ~1/5 s
+;-----------------------------------------------------------------------------
+.proc loadLevel
+source              :=  maskPtr0
+dest                :=  mapPtr0
+from                :=  screenPtr0
+
+    stx         saveLevel
+    lda         levelPackLo,x
+    sta         source
+    lda         levelPackHi,x
+    sta         source+1
+    lda         levelEndPage,x
+    sta         endPage
+    lda         #<levelData
+    sta         dest
+    lda         #>levelData
+    sta         dest+1
+    ldy         #0
+loop:
+    lda         (source),y
+    inc         source
+    bne         :+
+    inc         source+1
+:
+    tax
+    bmi         match
+    inx                                 ; literal: the next C+1 bytes
+literal:
+    lda         (source),y
+    sta         (dest),y
+    inc         source
+    bne         :+
+    inc         source+1
+:
+    inc         dest
+    bne         :+
+    inc         dest+1
+:
+    dex
+    bne         literal
+    beq         check                   ; always
+match:                                  ; (C & $7F) + 2 bytes from before
+    and         #$7f
+    tax
+    inx
+    inx
+    clc
+    lda         (source),y              ; 256 - distance
+    adc         dest
+    sta         from
+    lda         dest+1
+    adc         #$ff
+    sta         from+1
+    inc         source
+    bne         copy
+    inc         source+1
+copy:
+    lda         (from),y
+    sta         (dest),y
+    inc         from
+    bne         :+
+    inc         from+1
+:
+    inc         dest
+    bne         :+
+    inc         dest+1
+:
+    dex
+    bne         copy
+check:
+    lda         dest+1                  ; it ends at a page boundary
+    cmp         endPage
+    bne         loop
+    ldx         saveLevel
+    rts
+
+saveLevel:      .byte   0
+endPage:        .byte   0
 .endproc
 
 ;-----------------------------------------------------------------------------
@@ -404,7 +548,6 @@ thrustY1:       .byte   $ff,    $ff,    $ff,    $ff,    $ff,    0,  0
 ; costs nothing. Line y is at mapRing + (y mod 64) * 128.
 ;-----------------------------------------------------------------------------
 
-MAP_PIXELS          = MAP_HEIGHT*4
 MAP_LINES           = MAP_SCREEN_BOTTOM-MAP_SCREEN_TOP      ; screen bytes high
 MAP_LAST_LINE       = MAP_LINES*2-2                         ; from the view's top
 
@@ -521,6 +664,10 @@ loop:
     ; there: get a line ahead if there's time, first the way we're going
     lda         decoded
     bne         done
+    lda         refreshExit
+    beq         :+
+    jmp         redoExit
+:
     lda         vecY1
     bpl         belowFirst
     lda         linesAbove
@@ -605,6 +752,43 @@ decodeBelow:                            ; line mapY + MAP_LAST_LINE + linesBelow
     sta         rowY1
     jmp         decodeRow
 
+    ; the exit just opened: decode its 2 lines again if the ring has them
+redoExit:
+    dec         refreshExit
+    sec
+    lda         floorY0+FLOOR_EXIT
+    sbc         refreshExit             ; 1 (the line above), then 0
+    sta         rowY0
+    lda         exitRow1
+    sbc         #0
+    sta         rowY1
+    sec                                 ; lines from the first in the ring
+    lda         rowY0
+    sbc         mapY0
+    tax
+    lda         rowY1
+    sbc         mapY1
+    tay
+    txa
+    clc
+    adc         linesAbove
+    tax
+    tya
+    adc         #0
+    bne         notInRing               ; above or far below
+    lda         #MAP_LAST_LINE
+    clc
+    adc         linesAbove
+    adc         linesBelow
+    sta         decoded                 ; (any value)
+    cpx         decoded
+    beq         :+
+    bcs         notInRing
+:
+    jmp         decodeRow
+notInRing:
+    rts
+
 decoded:        .byte   0
 
 .endproc
@@ -612,7 +796,8 @@ decoded:        .byte   0
 ;-----------------------------------------------------------------------------
 ; decodeRow
 ;   Decode map pixel rows rowY and rowY+1 into their line in the ring
-;   Above and below the map it wraps around (solid border on this map)
+;   Above the map its first tile row repeats, below it the last one: shafts
+;   that reach the edge go on
 ;   ~2,200 cycles, ~3,700 if the rows are in different tiles
 ;-----------------------------------------------------------------------------
 .proc decodeRow
@@ -644,33 +829,38 @@ decoded:        .byte   0
     sta         store3+1
     sta         storeB3+1
 
-    ; map row (0..MAP_PIXELS-1)
+    ; map row
+    ldy         #MAP_WIDTH              ; to the tile row below
+    lda         rowY1
+    bmi         above
     lda         rowY0
     sta         mapPtr0
+    cmp         mapPixels0
     lda         rowY1
-    bpl         :+
-    clc
-    lda         mapPtr0
-    adc         #<MAP_PIXELS
+    sbc         mapPixels1
+    lda         rowY1
+    bcc         inMap
+    lda         mapPixels0              ; below: mapPixels - 4 + row mod 4
+    sbc         #4                      ;   (carry set)
     sta         mapPtr0
-    lda         rowY1
-    adc         #>MAP_PIXELS
-    jmp         inMap
-:
-    lda         mapPtr0
-    cmp         #<MAP_PIXELS
-    lda         rowY1
-    sbc         #>MAP_PIXELS
-    bcc         :+
-    tax
-    lda         mapPtr0
-    sbc         #<MAP_PIXELS
+    lda         mapPixels1
+    sbc         #0
+    tay
+    lda         rowY0
+    and         #%11
+    ora         mapPtr0
     sta         mapPtr0
-    txa
-    jmp         inMap
-:
-    lda         rowY1
+    tya
+    ldy         #0
+    beq         inMap                   ; always
+above:
+    lda         rowY0
+    and         #%11
+    sta         mapPtr0
+    lda         #0
+    tay
 inMap:
+    sty         tileRowStep
 
     ; mapPtr = map + (y / 4) * MAP_WIDTH
     asl
@@ -740,20 +930,22 @@ store3:
     sta         ringCol
     bpl         loop                ; 128 columns
     jsr         addDots
-    jmp         colorPads
+    jmp         colorFloors
 
     ; last row of one tile, first row of the tile below
 twoTiles:
     clc
     lda         mapPtr0
-    adc         #MAP_WIDTH
+    adc         tileRowStep
     sta         rowPtr0
     lda         mapPtr1
     adc         #0
-    cmp         #>(map + MAP_WIDTH*MAP_HEIGHT)
-    bne         :+
-    lda         #>map               ; wrap to the first row
-:
+    sta         rowPtr1
+    cmp         mapEndPage
+    bne         loopB
+    lda         mapPtr0             ; the last row again
+    sta         rowPtr0
+    lda         mapPtr1
     sta         rowPtr1
 loopB:
     ldy         tileCol
@@ -790,7 +982,7 @@ storeB2:
     adc         #4
     sta         ringCol
     bpl         loopB
-    jmp         colorPads
+    jmp         colorFloors
 
 .endproc
 
@@ -1001,6 +1193,9 @@ linesAbove:     .byte   0           ; decoded lines outside the view
 linesBelow:     .byte   0
 rowY0:          .byte   0           ; decodeRow's row
 rowY1:          .byte   0
+tileRowStep:    .byte   0
+refreshExit:    .byte   0           ; exit lines to decode again (openExit)
+level:          .byte   0
 ringFirst:      .byte   0
 ringEnd:        .byte   0
 tapIndex:       .byte   0
@@ -1057,6 +1252,11 @@ PADDLE_CENTER   = 3                         ; paddleX, paddleY: 0..6
     rts
 .endmacro
 
+; by how many are aboard
+; (0: the family's color, see startLevel)
+seatLeft:       .byte   SEAT_COLOR & $0f, 0,                0
+seatRight:      .byte   SEAT_COLOR & $0f, SEAT_COLOR & $0f, 0
+
 .proc drawPlayer
 
     lda         paddleX                     ; Nibble looks where he steers
@@ -1091,10 +1291,6 @@ draw0:
     ShipBody    0
 draw1:
     ShipBody    $400
-
-; by how many are aboard
-seatLeft:       .byte   SEAT_COLOR & $0f, PEOPLE_COLOR & $0f, PEOPLE_COLOR & $0f
-seatRight:      .byte   SEAT_COLOR & $0f, SEAT_COLOR & $0f,   PEOPLE_COLOR & $0f
 
 domeLeft:       .byte   0
 domeRight:      .byte   0                   ; must follow domeLeft
@@ -1618,10 +1814,9 @@ collisionResultTable:                                                           
 
 
 ; Color bytes of 2 pixels, bit 0 = top pixel, bit 1 = bottom pixel
-pairColor:          .byte   $77, $71, $17, $11
+; (see startLevel)
+pairColor:          .byte   BG_COLOR, 0, 0, 0
 
 .include "..\build\landerMap.asm"
 
-.assert MAP_WIDTH = 32, error, "The map must be 32 tiles wide"
-.assert MAP_HEIGHT .mod 8 = 0, error, "The map height must be a multiple of 8 tiles"
-.assert * <= openSpace, error, "Code and map run into openSpace"
+.assert * <= openSpace, error, "Code and levels run into openSpace"

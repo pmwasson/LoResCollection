@@ -3,16 +3,22 @@
 ;-----------------------------------------------------------------------------
 ; Nibble in Space: pads, people and radar (prototype)
 ;
-;   Pads and people come from the map image (genMap.py): padX0.., persHomeX..
+;   Pads and people come from the level images (genMap.py), unpacked by
+;   loadLevel: floorX0.. (floors 0 to padLast are pads), persHomeX..
 ;   A pad is a safe house: landing there refuels, sets the checkpoint and
 ;   lets everyone aboard run into the house at its right end.
 ;-----------------------------------------------------------------------------
 
 SEATS               = 2             ; people aboard at once
 PEOPLE              = 5
-.assert PERSON_COUNT = PEOPLE, error, "The map must have 5 people"
 
-PEOPLE_COLOR        = $99           ; this cave's family (orange), both digits
+; floors after the pads
+FLOOR_PIT           = MAX_PADS      ; the barrier under the ship at the start
+FLOOR_EXIT          = MAX_PADS+1    ; the barrier at the exit, while closed
+
+BARRIER_COLOR       = $DD           ; both digits
+BARRIER_BOUNCE      = 90            ; speed down after hitting the exit
+PIT_SPEED           = MAX_SPEED     ; speed up at the start of a cave
 PAD_COLOR           = $CC           ; both digits
 HOUSE_COLOR         = $FF
 DOOR_COLOR          = $00
@@ -125,7 +131,7 @@ loop:
 ;   the checkpoint
 ;-----------------------------------------------------------------------------
 .proc findPad
-    ldx         #PAD_COUNT-1
+    ldx         padLast
 loop:
     clc                                 ; the row under the feet
     lda         worldY0
@@ -133,18 +139,18 @@ loop:
     tay
     lda         worldY1
     adc         #0
-    cmp         padY1,x
+    cmp         floorY1,x
     bne         next
     tya
-    cmp         padY0,x
+    cmp         floorY0,x
     bne         next
     lda         worldX
     clc
     adc         #SHIP_VIEW_X+1          ; (one foot may be 1 pixel off)
-    cmp         padX0,x
+    cmp         floorX0,x
     bcc         next
     adc         #4-1                    ; (carry set)
-    cmp         padX1,x
+    cmp         floorX1,x
     beq         found
     bcc         found
 next:
@@ -162,19 +168,29 @@ found:
 
 ;-----------------------------------------------------------------------------
 ; placeOnPad - put the ship on pad lastPad, fueled
+;   $FF = no pad yet: flying up out of the pit
 ;-----------------------------------------------------------------------------
 .proc placeOnPad
     ldx         lastPad
     stx         onPad
+    bpl         :+
+    ldx         #FLOOR_PIT
+:
     sec
-    lda         padX0,x
+    lda         floorX0,x
     sbc         #SHIP_VIEW_X
     sta         worldX
+    cpx         #FLOOR_PIT
+    bne         :+
+    lda         startX                  ; the middle of the pit
+    sbc         #SHIP_VIEW_X            ; (carry set)
+    sta         worldX
+:
     sec
-    lda         padY0,x
+    lda         floorY0,x
     sbc         #SHIP_FEET+1
     sta         worldY0
-    lda         padY1,x
+    lda         floorY1,x
     sbc         #0
     sta         worldY1
     lda         #0
@@ -189,12 +205,58 @@ found:
     sta         collisionResult
     sta         crashTimer
     sta         strandTimer
+    cpx         #FLOOR_PIT
+    bne         :+
+    lda         #GRAVITY                ; flying
+    sta         gravityVec
+    lda         #256-PIT_SPEED
+    sta         vecY0
+    lda         #$ff
+    sta         vecY1
+:
     lda         #2
     sta         miniDirty
     lda         #FUEL_LEVEL_MAX
     sta         fuelLevel
     jsr         updateFuel
     jmp         resetMap
+.endproc
+
+;-----------------------------------------------------------------------------
+; openExit - everyone is safe: the barrier at the exit disappears
+;-----------------------------------------------------------------------------
+.proc openExit
+    lda         #NO_FLOOR
+    sta         floorY1+FLOOR_EXIT
+    lda         #2                      ; see updateMap
+    sta         refreshExit
+    rts
+.endproc
+
+;-----------------------------------------------------------------------------
+; atExit - carry set = the ship just hit the closed exit from below
+;-----------------------------------------------------------------------------
+.proc atExit
+    lda         collisionResult
+    and         #COLLISION_TOP
+    beq         no
+    sec
+    lda         worldY0
+    sbc         floorY0+FLOOR_EXIT
+    tay
+    lda         worldY1
+    sbc         floorY1+FLOOR_EXIT      ; (NO_FLOOR when open)
+    cmp         #$ff
+    bne         no
+    cpy         #256-SHIP_VIEW_Y-2
+    bcc         no
+    cpy         #256-SHIP_VIEW_Y+2
+    bcs         no
+    sec
+    rts
+no:
+    clc
+    rts
 .endproc
 
 ;-----------------------------------------------------------------------------
@@ -228,7 +290,7 @@ isOut:
     ; run right, into the house
     inc         persX,x
     ldy         lastPad                 ; (the ship may have left)
-    lda         padX1,y
+    lda         floorX1,y
     sec
     sbc         #1                      ; its door
     cmp         persX,x
@@ -245,6 +307,7 @@ arrived:
     lda         safeCount
     cmp         #PEOPLE
     bne         :+
+    jsr         openExit
     ldx         #SOUND_WIN
 :
     jsr         playSound
@@ -338,7 +401,7 @@ done:
 ;-----------------------------------------------------------------------------
 .proc drawPeople
 
-    lda         #PEOPLE_COLOR
+    lda         familyColor
     sta         plotColor
     ldx         #PEOPLE-1
 loop:
@@ -349,10 +412,10 @@ loop:
 
     ldy         lastPad
     sec
-    lda         padY0,y
+    lda         floorY0,y
     sbc         worldY0
     sta         plotRow
-    lda         padY1,y
+    lda         floorY1,y
     sbc         worldY1
     bne         next
     dec         plotRow
@@ -412,13 +475,13 @@ hopStart:       .byte   0,5,11,3,8
 ;      # #
 ;-----------------------------------------------------------------------------
 .proc drawHouse
-    ldx         #PAD_COUNT-1
+    ldx         padLast
 loop:
     sec
-    lda         padY0,x
+    lda         floorY0,x
     sbc         worldY0
     sta         top
-    lda         padY1,x
+    lda         floorY1,x
     sbc         worldY1
     bne         next
     lda         top
@@ -429,7 +492,7 @@ loop:
     adc         #MAP_SCREEN_TOP*2-3     ; (carry clear)
     sta         top
     sec
-    lda         padX1,x
+    lda         floorX1,x
     sbc         #2
     sec
     sbc         worldX
@@ -470,18 +533,18 @@ left:           .byte   0
 .endproc
 
 ;-----------------------------------------------------------------------------
-; colorPads
-;   Called at the end of decodeRow: color the pads' floors in the ring line
-;   just decoded (map rows rowY and rowY+1), so they cost nothing to draw
+; colorFloors
+;   Called at the end of decodeRow: color the pads' floors and the barriers
+;   (background in the map) in the ring line just decoded (map rows rowY and rowY+1), so they cost nothing to draw
 ;-----------------------------------------------------------------------------
-.proc colorPads
-    ldx         #PAD_COUNT-1
+.proc colorFloors
+    ldx         #FLOORS-1
 loop:
     sec
-    lda         padY0,x
+    lda         floorY0,x
     sbc         rowY0
     tay
-    lda         padY1,x
+    lda         floorY1,x
     sbc         rowY1
     bne         next
     lda         #$0f                    ; pad on the top pixel
@@ -497,7 +560,7 @@ next:
 
 color:
     sta         mask
-    and         #PAD_COLOR
+    and         floorColor,x
     sta         bits
     lda         rowY0                   ; the ring line
     and         #63
@@ -510,7 +573,7 @@ color:
     lda         mask
     eor         #$ff
     sta         mask
-    ldy         padX1,x
+    ldy         floorX1,x
 :
     lda         (screenPtr0),y
     and         mask
@@ -518,10 +581,13 @@ color:
     sta         (screenPtr0),y
     tya
     dey
-    cmp         padX0,x
+    cmp         floorX0,x
     bne         :-
     rts
 
+floorColor:     .byte   PAD_COLOR, PAD_COLOR, PAD_COLOR, PAD_COLOR
+                .byte   BARRIER_COLOR, BARRIER_COLOR
+.assert * - floorColor = FLOORS, error, "floorColor needs a color for each floor"
 mask:           .byte   0
 bits:           .byte   0
 .endproc
@@ -826,7 +892,7 @@ loop:
     lda         blipTimer,x
     beq         next
     dec         blipTimer,x
-    ldy         #PEOPLE_COLOR
+    ldy         familyColor
     cmp         #BLIP_TIME-BLIP_BRIGHT
     bcs         :+
     ldy         #BLIP_DIM_COLOR
@@ -882,7 +948,7 @@ out:
     lda         #$05
     bne         draw                        ; always
 on:
-    lda         #PEOPLE_COLOR & $0f
+    lda         familyTop
 draw:
     ldy         statusColumn,x
     pha
@@ -906,8 +972,9 @@ statusColumn:   .byte   0,2,4,6,8
 ;-----------------------------------------------------------------------------
 ; drawMiniMap
 ;   The whole cave in the margin right of the view, 3 columns by 36 rows:
-;   the ship (blinking), the pads, and the people still waiting. Only redrawn when something changes. miniRow (genMap.py) is the
-;   screen row for each 8 map rows
+;   the ship (blinking), the pads, the people still waiting, and the exit
+;   (blinking) once it's open. Only redrawn when something changes. miniRow
+;   (genMap.py) is the screen row for each 8 map rows
 ;-----------------------------------------------------------------------------
 MINI_LEFT           = 37
 
@@ -971,31 +1038,25 @@ clear2:
 pads:
     lda         #PAD_COLOR
     sta         plotColor
-    ldx         #PAD_COUNT-1
+    ldx         padLast
 :
-    ldy         padY0,x
-    lda         padY1,x
-    jsr         rowFor
+    lda         floorMiniY,x
     sta         plotRow
-    lda         padX0,x
-    jsr         columnFor
+    lda         floorMiniX,x
     sta         plotCol
     jsr         plotPixel
     dex
     bpl         :-
 
-    lda         #PEOPLE_COLOR
+    lda         familyColor
     sta         plotColor
     ldx         #PEOPLE-1
 people:
     lda         persState,x
     bne         next                        ; aboard or safe
-    ldy         persY0,x
-    lda         persY1,x
-    jsr         rowFor
+    lda         persMiniY,x
     sta         plotRow
-    lda         persHomeX,x
-    jsr         columnFor
+    lda         persMiniX,x
     sta         plotCol
     jsr         plotPixel
 next:
@@ -1003,12 +1064,23 @@ next:
     bpl         people
 
     lda         miniBlink
-    beq         :+
+    beq         exitDot                     ; the ship and the exit take turns
     lda         #$ff
     sta         plotColor
     lda         miniShipRow
     sta         plotRow
     lda         miniShipCol
+    sta         plotCol
+    jmp         plotPixel
+exitDot:
+    lda         safeCount
+    cmp         #PEOPLE
+    bne         :+
+    lda         #BARRIER_COLOR
+    sta         plotColor
+    lda         floorMiniY+FLOOR_EXIT
+    sta         plotRow
+    lda         floorMiniX+FLOOR_EXIT
     sta         plotCol
     jmp         plotPixel
 :
@@ -1105,6 +1177,20 @@ safe:
     clc
     rts
 crash:
+    sec                                     ; the barrier in the pit is soft
+    lda         floorY0+FLOOR_PIT
+    sbc         worldY0
+    tay
+    lda         floorY1+FLOOR_PIT
+    sbc         worldY1
+    bne         hard
+    cpy         #SHIP_FEET-1
+    bcc         hard
+    cpy         #SHIP_FEET+2
+    bcs         hard
+    clc
+    rts
+hard:
     sec
     rts
 .endproc
@@ -1229,3 +1315,5 @@ plotRow:        .byte   0
 plotColor:      .byte   0
 plotOdd:        .byte   0
 saveX:          .byte   0
+familyColor:    .byte   0           ; this cave's family, both digits
+familyTop:      .byte   0           ; only the top pixel
