@@ -306,7 +306,6 @@ SOFT            = $40
 SOUND_OFF       = soundOff    - soundTable
 SOUND_PING      = soundPing   - soundTable
 SOUND_ENGINE    = soundEngine - soundTable
-SOUND_FOUND     = soundFound  - soundTable
 SOUND_BUMP      = soundBump   - soundTable
 SOUND_REFUEL    = soundRefuel - soundTable
 SOUND_LAND      = soundLand   - soundTable
@@ -322,7 +321,6 @@ soundTable:
 soundOff:       .byte   0
 soundPing:      .byte   SOFT+2,180,0,  0
 soundEngine:    .byte   NOISE+4,60,4,  0
-soundFound:     .byte   SOFT+4,150,0,  SOFT+4,110,0,  0
 soundBump:      .byte   3,120,20,  0
 soundRefuel:    .byte   3,180,0,  0                 ; (pitch: see increaseFuel)
 soundLand:      .byte   NOISE+3,90,20,  4,150,12,  0

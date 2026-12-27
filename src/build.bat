@@ -3,7 +3,7 @@ cd ..\build
 ::---------------------------------------------------------------------------
 :: Convert images
 ::---------------------------------------------------------------------------
-python3 ..\scripts\genMap.py  ..\images\nibble_cave1.png > landerMap.asm   || exit
+python3 ..\scripts\genMap.py  ..\images\nibble_level1.png > landerMap.asm   || exit
 
 :: python3 ..\scripts\imageConvert.py ..\images\space.png image.png >  ..\build\image.asm  || exit
 python3 ..\scripts\imageConvert.py ..\images\land1.jpg image.png >  ..\build\image.asm  || exit

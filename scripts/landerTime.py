@@ -12,7 +12,7 @@ A pass is one trip round the main loop, from page flip to page flip:
   work    cycles outside waitVBL: must be under FRAMES_PER_PASS x 17,030
   frames  video frames from flip to flip (60 per second)
 
---input   what is held from each pass on: thrust, left, right, up, down,
+--input   what is held from each pass on: thrust, radar, left, right, up, down,
           combined with +, or none; e.g. "0:none 40:thrust 80:thrust+right"
 --at X,Y  start with worldX, worldY (signed: the view's top left pixel)
 --fuel N  start with this much fuel (0..39)
@@ -42,7 +42,7 @@ PALETTE = [                                     # imageConvert.py's
     0, 115, 16,     127, 127, 127,  36, 151, 244,   170, 162, 255,
     79, 81, 1,      240, 92, 0,     127, 127, 127,  255, 133, 225,
     18, 202, 7,     206, 212, 19,   81, 245, 149,   255, 255, 255]
-STATES = {'thrust', 'left', 'right', 'up', 'down'}
+STATES = {'thrust', 'radar', 'left', 'right', 'up', 'down'}
 
 
 def read_labels(path):
@@ -102,6 +102,8 @@ class Lander:
             return 0x80 if self.page2 else 0
         if addr == 0xC061:
             return 0x80 if 'thrust' in self.held else 0
+        if addr == 0xC062:
+            return 0x80 if 'radar' in self.held else 0
         if addr in (0xC064, 0xC065):
             value = self.paddle('left', 'right') if addr == 0xC064 else self.paddle('up', 'down')
             return 0x80 if now - self.trigger < value * PADDLE_CYCLES else 0

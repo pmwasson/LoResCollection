@@ -86,8 +86,6 @@ loop:
     sta         persState,x
     lda         #RADAR_NONE
     sta         persDist,x
-    lda         #0
-    sta         persFound,x
     dex
     bpl         loop
     lda         #0
@@ -529,6 +527,37 @@ bits:           .byte   0
 .endproc
 
 ;-----------------------------------------------------------------------------
+; radar
+;   Once a frame. Only shown while button 1 is held, and only if someone is
+;   still waiting (a crash puts those aboard back)
+;-----------------------------------------------------------------------------
+.proc radar
+    lda         BUTTON1
+    bpl         off
+    ldx         #PEOPLE-1
+:
+    lda         persState,x                 ; PERSON_WAIT = 0
+    beq         on
+    dex
+    bpl         :-
+off:
+    lda         #0
+    sta         blipTimer
+    sta         blipTimer+1
+    lda         #RADAR_NONE                 ; nothing old when it comes back
+    ldx         #PEOPLE-1
+:
+    sta         persDist,x
+    dex
+    bpl         :-
+    rts
+on:
+    jsr         radarScan
+    jsr         radarSweep
+    jmp         drawRadar
+.endproc
+
+;-----------------------------------------------------------------------------
 ; radarScan
 ;   Update one person's distance and direction (persDist, persDir), a
 ;   different one each frame. Only people waiting off screen, in range, count
@@ -605,8 +634,7 @@ rowsVisible:
     sbc         worldX
     cmp         #VIEW_WIDTH
     bcs         distance
-    jsr         findPerson              ; on screen: found, no blip
-    jmp         none
+    jmp         none                    ; on screen: no blip
 
 distance:                               ; max + min/2
     lda         across
@@ -703,23 +731,6 @@ quadrant:       .byte   0
 .endproc
 
 ;-----------------------------------------------------------------------------
-; findPerson - person X has been seen: put them on the mini map. Keeps X
-;-----------------------------------------------------------------------------
-.proc findPerson
-    lda         persFound,x
-    bne         :+
-    inc         persFound,x
-    lda         #2
-    sta         miniDirty
-    stx         saveX
-    ldx         #SOUND_FOUND
-    jsr         playSound
-    ldx         saveX
-:
-    rts
-.endproc
-
-;-----------------------------------------------------------------------------
 ; radarSweep
 ;   Every RADAR_STEP frames turn the sweep 1/16. If one of the 2 closest
 ;   people is in that direction, light a blip there and ping
@@ -788,10 +799,6 @@ light:                                  ; blip Y for person X
 :
     ora         blipDir,y
     sta         blipDir,y
-    lda         persFound,x
-    bne         allLit
-    jmp         findPerson
-allLit:
     ldx         #SOUND_PING
     jmp         playSound
 done:
@@ -899,8 +906,7 @@ statusColumn:   .byte   0,2,4,6,8
 ;-----------------------------------------------------------------------------
 ; drawMiniMap
 ;   The whole cave in the margin right of the view, 3 columns by 36 rows:
-;   the ship (blinking), the pads, and the people found so far who are still
-;   waiting. Only redrawn when something changes. miniRow (genMap.py) is the
+;   the ship (blinking), the pads, and the people still waiting. Only redrawn when something changes. miniRow (genMap.py) is the
 ;   screen row for each 8 map rows
 ;-----------------------------------------------------------------------------
 MINI_LEFT           = 37
@@ -982,8 +988,6 @@ pads:
     sta         plotColor
     ldx         #PEOPLE-1
 people:
-    lda         persFound,x
-    beq         next
     lda         persState,x
     bne         next                        ; aboard or safe
     ldy         persY0,x
@@ -1202,7 +1206,6 @@ persState:      .res    PEOPLE
 persX:          .res    PEOPLE
 persDist:       .res    PEOPLE
 persDir:        .res    PEOPLE
-persFound:      .res    PEOPLE      ; not 0: seen by the radar or on screen
 miniDirty:      .byte   2           ; pages where the mini map must be redrawn
 miniShipRow:    .byte   0
 miniShipCol:    .byte   0

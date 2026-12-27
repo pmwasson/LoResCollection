@@ -171,9 +171,7 @@ noCollision:
     jsr         drawPeople
     jsr         drawPlayer
     jsr         drawFlame
-    jsr         radarScan
-    jsr         radarSweep
-    jsr         drawRadar
+    jsr         radar
 drawGauges:
     jsr         drawFuelGauge
     jsr         drawStatus
