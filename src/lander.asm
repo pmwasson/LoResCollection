@@ -72,9 +72,7 @@ COLLISION_BOTTOM_MID_MASK   = %11110111
     lda         #$00
     jsr         clearMixedText
 
-    ldx         #SOUND_WAKEUP
-    jsr         playSound
-
+    jsr         intro
     jsr         initOpenSpace
     jsr         startGame
 
@@ -1765,6 +1763,7 @@ quitParams:
 .include "grlib.asm"
 .include "vbl.asm"
 .include "people.asm"
+.include "intro.asm"
 
 ;-----------------------------------------------------------------------------
 ; Globals

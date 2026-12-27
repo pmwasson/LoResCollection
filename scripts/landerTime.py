@@ -16,6 +16,7 @@ A pass is one trip round the main loop, from page flip to page flip:
           combined with +, or none; e.g. "0:none 40:thrust 80:thrust+right"
 --at X,Y  start with worldX, worldY (signed: the view's top left pixel)
 --fuel N  start with this much fuel (0..39)
+--intro   start with the intro instead of skipping it
 --shot    save the page showing after the last pass
 --csv     work and frames of every pass
 
@@ -84,6 +85,7 @@ class Lander:
         self.mem[0x2000:0x2000 + len(data)] = data
         self.L = labels
         self.held = set()
+        self.intro = False                      # False: skip the intro
         self.page2 = False
         self.trigger = -10 ** 6
         self.flips = []                         # cycle of each page flip
@@ -135,6 +137,8 @@ def run(m, passes, inputs=(), at=None, fuel=None, each=None):
     (work cycles, frames, {proc address: inclusive cycles})"""
     cpu, wait = m.cpu, m.L.get('waitVBL')
     while not m.flips:
+        if cpu.pc == m.L.get('intro') and not m.intro:
+            cpu.pc = m.L['introDone']
         cpu.step()
     if at:
         m.poke('worldX', at[0])
@@ -189,6 +193,7 @@ def main():
     ap.add_argument('--at')
     ap.add_argument('--fuel', type=int)
     ap.add_argument('--top', type=int, default=3)
+    ap.add_argument('--intro', action='store_true')
     ap.add_argument('--shot')
     ap.add_argument('--csv')
     ap.add_argument('--binary', default=os.path.join(ROOT, 'build', 'lander.apple2'))
@@ -199,6 +204,7 @@ def main():
     labels = read_labels(args.labels)
     byaddr = read_procs(labels)
     m = Lander(args.binary, labels)
+    m.intro = args.intro
     at = tuple(int(v) for v in args.at.split(',')) if args.at else None
     result = run(m, args.passes, parse_input(args.input), at, args.fuel)
 

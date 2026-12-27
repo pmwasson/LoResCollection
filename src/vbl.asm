@@ -311,6 +311,7 @@ SOUND_BARRIER   = soundBarrier - soundTable
 SOUND_REFUEL    = soundRefuel - soundTable
 SOUND_LAND      = soundLand   - soundTable
 SOUND_CHARM     = soundCharm  - soundTable
+SOUND_HOP       = soundHop    - soundTable
 SOUND_BOARD     = soundBoard  - soundTable
 SOUND_SAFE      = soundSafe   - soundTable
 SOUND_DEAD      = soundDead   - soundTable
@@ -327,6 +328,7 @@ soundBarrier:   .byte   3,50,15,  6,95,10,  0
 soundRefuel:    .byte   3,180,0,  0                 ; (pitch: see increaseFuel)
 soundLand:      .byte   NOISE+3,90,20,  4,150,12,  0
 soundCharm:     .byte   5,95,0,  5,75,0,  5,63,0,  12,46,0,  0
+soundHop:       .byte   9,110,248,  0                ; (248 = -8)
 soundBoard:     .byte   4,110,250,  6,70,252,  0     ; (slides: 250 = -6)
 soundSafe:      .byte   5,63,0,  5,50,0,  10,42,0,  0
 soundDead:      .byte   10,80,2,  10,110,2,  30,140,2,  0
