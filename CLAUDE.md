@@ -9,7 +9,8 @@ alone unless asked.
 
 Lore: **Nibble** is a white pixel ("he"). He flies a ship to rescue his
 friends' families, crashed in deep caves, and works his way UP: the exit at the
-top of a cave leads to the pit at the bottom of the next.
+top of a cave leads to the pit at the bottom of the next. The friends are Peek,
+Poke, G-Sub and Prof. Himem; each cave holds one family, 5 dots in one color.
 
 ## Working with the author
 
@@ -39,6 +40,10 @@ top of a cave leads to the pit at the bottom of the next.
   paddles): cycles per frame, scripted input, screenshots. It skips the intro
   unless given `--intro`. `Lander` and `run` can be imported for tests that
   poke and peek variables by label.
+- `python scripts\tests\run.py [seed]` (about half a minute) builds the source on
+  frozen copies of the caves and checks the rules, timing, pictures, side
+  wrapping, radar and intro. Run it after any lander change. It doesn't test the
+  real caves: `landerTime.py` does.
 - After changing anything that runs every frame, check the worst frame, not the
   average, with random input: the budget is 17,030 cycles, and only about 900
   were left at the last count.
@@ -114,8 +119,34 @@ PNG to the `genMap.py` line in `build.bat`, and its colors to `levelRock` and
 - No keyboard control or check for a missing joystick.
 - `nibble_level2.png` is a stand-in: level 1 mirrored, with a pit.
 
+### Plan (ideas, not yet approved in detail)
+
+Done: rules, radar, mini map, level tool, exit and pit, side wrapping, intro.
+As of 2026-12-26 the author finds it fun, is drawing the real caves, and has yet
+to pick the first hazard.
+
+- Four caves, one family each, each with its own colors and one new idea.
+- Hazards, one at a time, checking the worst frame after each. Suggested: wind
+  shafts, timed doors, falling rocks; also gun turrets, doors and switches.
+- Later, optional: one gold crystal per cave, somewhere hard. Not on the radar,
+  takes a seat, counts only once dropped at a pad.
+- Finale: up the last shaft ahead of rising lava, everyone aboard. Then an
+  ending, music, and the known gaps above.
+
+### Lessons learned
+
+- Fixed work belongs in `genMap.py` or `decodeRow`, not in the frame: computing
+  mini map positions while playing was enough to miss a frame.
+- After a change to the map or collisions, also test: the exit staying shut until
+  all 5 are safe, falling back into the pit, a crash before the first pad, and
+  flying across the side edge both ways.
+- Caves meet without matching: an exit and the next pit can be at different
+  columns and widths. Rows beyond the top and bottom repeat the edge tile row.
+- Brown rock in the intro looked like poo; it is violet on purpose.
+
 ## ca65 notes
 
 - In a `.proc`, write global constants in `.if` / `.repeat` as `::NAME`.
+- A later `.proc`'s scoped symbols can't be referenced: make them global.
 - Zero page is only for the pointers in `src/defines.asm` and the two names at
   the top of `lander.asm`; game state goes in normal memory.
